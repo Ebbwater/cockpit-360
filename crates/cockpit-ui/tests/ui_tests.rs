@@ -20,6 +20,20 @@ fn connection_manager_renders_headless() {
 }
 
 #[test]
+fn app_update_modal_opens_from_masthead() {
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1200.0, 800.0))
+        .build_eframe(|_| CockpitApp::new(None));
+
+    harness.run_steps(2);
+    let ver_btn = format!("v{}", env!("CARGO_PKG_VERSION"));
+    harness.get_by_label(&ver_btn).click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Cockpit 360 Updates").is_some());
+    assert!(harness.query_by_label("Releases Page").is_some());
+}
+
+#[test]
 fn compact_window_retains_controls_and_stacks_cleanly() {
     let mut harness = Harness::builder()
         .with_size(egui::Vec2::new(580.0, 440.0))

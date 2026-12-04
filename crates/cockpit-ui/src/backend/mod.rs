@@ -1322,6 +1322,15 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                 }),
             }
         }
+        UiCommand::CheckAppUpdate { manual } => {
+            let result = crate::updater::check_for_update().await;
+            state.emit(UiEvent::AppUpdateChecked { manual, result });
+        }
+        UiCommand::InstallAppUpdate { release } => {
+            let version = release.version.clone();
+            let result = crate::updater::download_and_install_update(&release).await;
+            state.emit(UiEvent::AppUpdateInstalled { version, result });
+        }
     }
 }
 

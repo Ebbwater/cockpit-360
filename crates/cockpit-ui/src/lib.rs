@@ -6,6 +6,7 @@ pub mod plugins;
 pub mod profiles;
 pub mod terminal;
 pub mod theme;
+pub mod updater;
 pub mod views;
 pub mod webview;
 pub mod widgets;

@@ -15,6 +15,10 @@ use crate::profiles::{
     ConnectionProfile, TailscaleHost, TransportKind, load_saved_profiles, save_profiles,
 };
 use crate::theme::{CockpitPalette, StatusTone, ThemeMode, apply_theme};
+use crate::updater::{
+    AppUpdateStatus, CURRENT_VERSION, InstallTarget, cleanup_stale_old_binary,
+    detect_install_target, mac_curl_install_command, relaunch_current_app, releases_page_url,
+};
 use crate::views;
 use crate::widgets::{
     badge_chip, card_frame, danger_button, draw_driftmark_logo, draw_nav_icon, draw_status_dot,
@@ -67,15 +71,22 @@ pub struct CockpitApp {
     last_overview_poll: Instant,
     last_process_poll: Instant,
     terminal_focused: bool,
+
+    // App self-updater
+    show_update_dialog: bool,
+    app_update_status: AppUpdateStatus,
+    install_target: InstallTarget,
 }
 
 impl CockpitApp {
     /// Creates a new `CockpitApp`, optionally immediately initiating a connection from CLI/URI args.
     pub fn new(launch: Option<LaunchTarget>) -> Self {
+        cleanup_stale_old_binary();
         let (event_tx, event_rx) = std_mpsc::channel();
         let repaint_ctx = Arc::new(Mutex::new(None));
         let cmd_tx = spawn_backend(event_tx, Arc::clone(&repaint_ctx));
         let profiles = load_saved_profiles();
+        let install_target = detect_install_target();
 
         let mut app = Self {
             cmd_tx,
@@ -110,9 +121,18 @@ impl CockpitApp {
             last_overview_poll: Instant::now(),
             last_process_poll: Instant::now(),
             terminal_focused: false,
+            show_update_dialog: false,
+            app_update_status: AppUpdateStatus::Idle,
+            install_target,
         };
 
         let _ = app.cmd_tx.send(UiCommand::DiscoverTailscale);
+        if !cfg!(test) && std::env::var_os("COCKPIT360_NO_UPDATE_CHECK").is_none() {
+            app.app_update_status = AppUpdateStatus::Checking;
+            let _ = app
+                .cmd_tx
+                .send(UiCommand::CheckAppUpdate { manual: false });
+        }
 
         if let Some(target) = launch {
             app.start_connection(
@@ -736,6 +756,24 @@ impl CockpitApp {
                         s.tailscale_plugin = state;
                     }
                 }
+                UiEvent::AppUpdateChecked { manual, result } => {
+                    self.app_update_status = match result {
+                        Ok(status) => status,
+                        Err(err) => {
+                            if manual {
+                                AppUpdateStatus::Error(err)
+                            } else {
+                                AppUpdateStatus::Idle
+                            }
+                        }
+                    };
+                }
+                UiEvent::AppUpdateInstalled { version, result } => {
+                    self.app_update_status = match result {
+                        Ok(target) => AppUpdateStatus::Installed { version, target },
+                        Err(err) => AppUpdateStatus::Error(err),
+                    };
+                }
             }
         }
     }
@@ -892,6 +930,37 @@ impl CockpitApp {
                     }
 
                     let mut show_controls = |ui: &mut egui::Ui| {
+                        let (upd_label, upd_color) = match &self.app_update_status {
+                            AppUpdateStatus::Available(rel) => (
+                                format!("Update v{}", rel.version),
+                                self.palette.accent,
+                            ),
+                            AppUpdateStatus::Installed { version, .. } => (
+                                format!("Restart v{version}"),
+                                self.palette.success,
+                            ),
+                            _ => (
+                                format!("v{CURRENT_VERSION}"),
+                                Color32::from_rgb(175, 185, 192),
+                            ),
+                        };
+                        if ui
+                            .small_button(RichText::new(upd_label).color(upd_color).strong())
+                            .on_hover_text("Check for Cockpit 360 app updates")
+                            .clicked()
+                        {
+                            self.show_update_dialog = true;
+                            if matches!(
+                                self.app_update_status,
+                                AppUpdateStatus::Idle | AppUpdateStatus::Error(_)
+                            ) {
+                                self.app_update_status = AppUpdateStatus::Checking;
+                                let _ = self
+                                    .cmd_tx
+                                    .send(UiCommand::CheckAppUpdate { manual: true });
+                            }
+                        }
+
                         let theme_label = if self.theme_mode == ThemeMode::Dark {
                             "Light Theme"
                         } else {
@@ -1550,6 +1619,7 @@ impl CockpitApp {
             Tab(ViewTab),
             Unit(String, String),
             Plugin(String),
+            CheckAppUpdate,
         }
 
         let mut open = true;
@@ -1582,6 +1652,14 @@ impl CockpitApp {
                     .id_salt("cmd_palette_scroll")
                     .max_height(320.0)
                     .show(ui, |ui| {
+                        if (needle.is_empty() || "check cockpit 360 updates".contains(&needle))
+                            && ui
+                                .selectable_label(false, "[App] Check for Cockpit 360 Updates")
+                                .clicked()
+                        {
+                            jump = Some(PaletteJump::CheckAppUpdate);
+                        }
+
                         for tab in ViewTab::ALL {
                             if (needle.is_empty()
                                 || tab.title().to_ascii_lowercase().contains(&needle))
@@ -1661,6 +1739,18 @@ impl CockpitApp {
                     });
                 }
                 PaletteJump::Plugin(pkg) => self.open_plugin_tab(id, pkg),
+                PaletteJump::CheckAppUpdate => {
+                    self.show_update_dialog = true;
+                    if !matches!(
+                        self.app_update_status,
+                        AppUpdateStatus::Checking | AppUpdateStatus::Downloading { .. }
+                    ) {
+                        self.app_update_status = AppUpdateStatus::Checking;
+                        let _ = self
+                            .cmd_tx
+                            .send(UiCommand::CheckAppUpdate { manual: true });
+                    }
+                }
             }
         }
     }
@@ -2210,6 +2300,187 @@ impl eframe::App for CockpitApp {
         self.render_auth_modal(&ctx);
         self.render_confirm_modal(&ctx);
         self.render_command_palette(&ctx);
+        self.render_app_update_modal(&ctx);
+    }
+}
+
+impl CockpitApp {
+    fn render_app_update_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_update_dialog {
+            return;
+        }
+
+        let mut open = true;
+        let vp = ctx.viewport_rect();
+        let w = 480.0f32.min((vp.width() - 32.0).max(290.0));
+        let max_h = (vp.height() - 48.0).max(240.0);
+
+        egui::Window::new("Cockpit 360 Updates")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(w)
+            .max_width(w)
+            .max_height(max_h)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("Current version: v{CURRENT_VERSION}"));
+                    badge_chip(
+                        ui,
+                        &self.palette,
+                        self.install_target.label(),
+                        StatusTone::Neutral,
+                    );
+                });
+                ui.add_space(6.0);
+                paint_hairline(ui, self.palette.border);
+                ui.add_space(8.0);
+
+                match &self.app_update_status.clone() {
+                    AppUpdateStatus::Idle => {
+                        ui.label("Click Check Now to query GitHub Releases for a newer version.");
+                    }
+                    AppUpdateStatus::Checking => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Checking GitHub Releases...");
+                        });
+                    }
+                    AppUpdateStatus::UpToDate { checked_version } => {
+                        ui.colored_label(
+                            self.palette.success,
+                            format!("Cockpit 360 is up to date (latest release: v{checked_version})."),
+                        );
+                    }
+                    AppUpdateStatus::Available(rel) => {
+                        ui.colored_label(
+                            self.palette.accent,
+                            format!("Update available: v{} (installed: v{CURRENT_VERSION})", rel.version),
+                        );
+                        if !rel.notes.trim().is_empty() {
+                            ui.add_space(6.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("app_update_notes")
+                                .max_height(150.0)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(rel.notes.trim())
+                                                .small()
+                                                .color(self.palette.text_secondary),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        }
+                        ui.add_space(8.0);
+                        match &self.install_target {
+                            InstallTarget::MicrosoftStoreManaged => {
+                                ui.label("This copy is managed by the Microsoft Store and updates automatically through the Store.");
+                            }
+                            InstallTarget::ManualOnly { reason } => {
+                                ui.colored_label(self.palette.warning, reason);
+                            }
+                            _ => {}
+                        }
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if self.install_target.can_self_update()
+                                && rel.asset_url.is_some()
+                                && primary_button(
+                                    ui,
+                                    &self.palette,
+                                    &format!("Download & Install v{}", rel.version),
+                                )
+                                .clicked()
+                            {
+                                self.app_update_status = AppUpdateStatus::Downloading {
+                                    version: rel.version.clone(),
+                                };
+                                let _ = self.cmd_tx.send(UiCommand::InstallAppUpdate {
+                                    release: Box::new(rel.clone()),
+                                });
+                            }
+                            let url = if rel.html_url.is_empty() {
+                                releases_page_url()
+                            } else {
+                                rel.html_url.clone()
+                            };
+                            if ui.button("Open Release Page").clicked() {
+                                let _ = crate::plugins::open_url_in_browser(&url, false);
+                            }
+                            if cfg!(target_os = "macos") && ui.button("Copy curl Command").clicked() {
+                                ui.ctx().copy_text(mac_curl_install_command());
+                            }
+                        });
+                    }
+                    AppUpdateStatus::Downloading { version } => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!(
+                                "Downloading, verifying SHA-256, and installing v{version}..."
+                            ));
+                        });
+                    }
+                    AppUpdateStatus::Installed { version, .. } => {
+                        ui.colored_label(
+                            self.palette.success,
+                            format!("Installed Cockpit 360 v{version}. Restart to use the new version."),
+                        );
+                        ui.add_space(8.0);
+                        if primary_button(ui, &self.palette, "Restart Cockpit 360").clicked() {
+                            match relaunch_current_app() {
+                                Ok(()) => {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                Err(err) => {
+                                    self.app_update_status = AppUpdateStatus::Error(err);
+                                }
+                            }
+                        }
+                    }
+                    AppUpdateStatus::Error(err) => {
+                        ui.add(
+                            egui::Label::new(RichText::new(err).color(self.palette.danger)).wrap(),
+                        );
+                        if cfg!(target_os = "macos") {
+                            ui.add_space(6.0);
+                            if ui.button("Copy curl Update Command").clicked() {
+                                ui.ctx().copy_text(mac_curl_install_command());
+                            }
+                        }
+                    }
+                }
+
+                ui.add_space(10.0);
+                paint_hairline(ui, self.palette.border);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let busy = matches!(
+                        self.app_update_status,
+                        AppUpdateStatus::Checking | AppUpdateStatus::Downloading { .. }
+                    );
+                    if !busy && ui.button("Check Now").clicked() {
+                        self.app_update_status = AppUpdateStatus::Checking;
+                        let _ = self
+                            .cmd_tx
+                            .send(UiCommand::CheckAppUpdate { manual: true });
+                    }
+                    if ui.button("Releases Page").clicked() {
+                        let _ = crate::plugins::open_url_in_browser(&releases_page_url(), false);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Close").clicked() {
+                            self.show_update_dialog = false;
+                        }
+                    });
+                });
+            });
+
+        if !open {
+            self.show_update_dialog = false;
+        }
     }
 }
 

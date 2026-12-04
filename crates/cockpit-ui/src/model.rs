@@ -854,6 +854,12 @@ pub enum UiCommand {
         action: UnitAction,
     },
     DiscoverTailscale,
+    CheckAppUpdate {
+        manual: bool,
+    },
+    InstallAppUpdate {
+        release: Box<crate::updater::ReleaseInfo>,
+    },
 }
 
 /// Events pushed from the background `tokio` runtime to the `egui` UI thread.
@@ -1037,6 +1043,14 @@ pub enum UiEvent {
     },
     TailscaleDiscovered {
         hosts: Result<Vec<crate::profiles::TailscaleHost>, String>,
+    },
+    AppUpdateChecked {
+        manual: bool,
+        result: Result<crate::updater::AppUpdateStatus, String>,
+    },
+    AppUpdateInstalled {
+        version: String,
+        result: Result<crate::updater::InstallTarget, String>,
     },
 }
 
