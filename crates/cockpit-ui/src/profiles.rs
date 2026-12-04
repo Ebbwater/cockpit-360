@@ -4,6 +4,16 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
+use crate::model::ViewTab;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_overview_tab() -> ViewTab {
+    ViewTab::Overview
+}
+
 /// Supported Cockpit connection backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransportKind {
@@ -22,7 +32,7 @@ impl TransportKind {
     }
 }
 
-/// Saved or ad-hoc connection profile. Passwords are intentionally excluded from disk persistence.
+/// Saved or ad-hoc connection profile. Passwords are stored in the OS credential store, never in `profiles.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionProfile {
     pub id: String,
@@ -34,6 +44,8 @@ pub struct ConnectionProfile {
     pub ws_url: String,
     pub ws_username: String,
     pub accept_invalid_certs: bool,
+    #[serde(default = "default_true")]
+    pub remember_password: bool,
 }
 
 impl ConnectionProfile {
@@ -54,6 +66,7 @@ impl ConnectionProfile {
             ws_url: "wss://localhost:9090".to_owned(),
             ws_username: String::new(),
             accept_invalid_certs: false,
+            remember_password: true,
         }
     }
 
@@ -75,6 +88,7 @@ impl ConnectionProfile {
             ws_url,
             ws_username: username.into(),
             accept_invalid_certs,
+            remember_password: true,
         }
     }
 
@@ -89,6 +103,7 @@ impl ConnectionProfile {
             ws_url: String::new(),
             ws_username: String::new(),
             accept_invalid_certs: false,
+            remember_password: true,
         }
     }
 
@@ -142,6 +157,63 @@ pub fn save_profiles(profiles: &[ConnectionProfile]) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(profiles) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Persisted open-host entry for restoring connected clients across app restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSessionEntry {
+    pub profile: ConnectionProfile,
+    #[serde(default = "default_overview_tab")]
+    pub active_tab: ViewTab,
+    #[serde(default)]
+    pub selected_unit: Option<String>,
+}
+
+/// Persisted workspace session list + startup restore preference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSessionState {
+    #[serde(default = "default_true")]
+    pub restore_on_startup: bool,
+    #[serde(default)]
+    pub active_index: usize,
+    #[serde(default)]
+    pub entries: Vec<SavedSessionEntry>,
+}
+
+impl Default for SavedSessionState {
+    fn default() -> Self {
+        Self {
+            restore_on_startup: true,
+            active_index: 0,
+            entries: Vec::new(),
+        }
+    }
+}
+
+fn sessions_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("cockpit-360").join("session.json"))
+}
+
+pub fn load_saved_sessions() -> SavedSessionState {
+    let Some(path) = sessions_path() else {
+        return SavedSessionState::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return SavedSessionState::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save_sessions(state: &SavedSessionState) {
+    let Some(path) = sessions_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(state) {
         let _ = std::fs::write(path, json);
     }
 }
@@ -337,5 +409,42 @@ mod tests {
         let json = serde_json::to_string_pretty(&profiles).unwrap();
         let parsed: Vec<ConnectionProfile> = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, profiles);
+
+        let legacy_json = r#"[{
+            "id": "ws:wss://legacy:9090",
+            "name": "legacy",
+            "transport": "WebSocket",
+            "ssh_target": "",
+            "ssh_port": null,
+            "ssh_identity_file": "",
+            "ws_url": "wss://legacy:9090",
+            "ws_username": "admin",
+            "accept_invalid_certs": true
+        }]"#;
+        let legacy: Vec<ConnectionProfile> = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy[0].remember_password);
+    }
+
+    #[test]
+    fn roundtrips_saved_session_state_json() {
+        let state = SavedSessionState {
+            restore_on_startup: true,
+            active_index: 1,
+            entries: vec![
+                SavedSessionEntry {
+                    profile: ConnectionProfile::new_ssh("web", "alice@web.example", None),
+                    active_tab: ViewTab::Systemd,
+                    selected_unit: Some("nginx.service".into()),
+                },
+                SavedSessionEntry {
+                    profile: ConnectionProfile::new_ws("db", "wss://db.example:9090", "admin", true),
+                    active_tab: ViewTab::Overview,
+                    selected_unit: None,
+                },
+            ],
+        };
+        let json = serde_json::to_string_pretty(&state).unwrap();
+        let parsed: SavedSessionState = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, state);
     }
 }

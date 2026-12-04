@@ -12,8 +12,10 @@ use crate::model::{
     UiEvent, ViewTab,
 };
 use crate::profiles::{
-    ConnectionProfile, TailscaleHost, TransportKind, load_saved_profiles, save_profiles,
+    ConnectionProfile, SavedSessionEntry, SavedSessionState, TailscaleHost, TransportKind,
+    load_saved_profiles, load_saved_sessions, save_profiles, save_sessions,
 };
+use crate::secrets;
 use crate::theme::{CockpitPalette, StatusTone, ThemeMode, apply_theme};
 use crate::updater::{
     AppUpdateStatus, CURRENT_VERSION, InstallTarget, cleanup_stale_old_binary,
@@ -53,8 +55,13 @@ pub struct CockpitApp {
     draft_ws_user: String,
     draft_ws_pass: String,
     draft_accept_invalid_certs: bool,
+    draft_remember_password: bool,
     draft_save_profile: bool,
     focus_ws_password: bool,
+
+    // Startup session persistence
+    persist_sessions: bool,
+    restore_on_startup: bool,
 
     // Tailscale auto-discovery
     tailscale_hosts: Vec<TailscaleHost>,
@@ -79,13 +86,28 @@ pub struct CockpitApp {
 }
 
 impl CockpitApp {
-    /// Creates a new `CockpitApp`, optionally immediately initiating a connection from CLI/URI args.
+    /// Creates a new `CockpitApp`, optionally immediately initiating a connection from CLI/URI args,
+    /// or restoring the last open host sessions if no CLI target was passed.
     pub fn new(launch: Option<LaunchTarget>) -> Self {
+        Self::new_with_options(launch, true)
+    }
+
+    /// Creates a new `CockpitApp` without loading/saving `session.json` (used by tests).
+    pub fn new_without_restore(launch: Option<LaunchTarget>) -> Self {
+        Self::new_with_options(launch, false)
+    }
+
+    fn new_with_options(launch: Option<LaunchTarget>, allow_session_persistence: bool) -> Self {
         cleanup_stale_old_binary();
         let (event_tx, event_rx) = std_mpsc::channel();
         let repaint_ctx = Arc::new(Mutex::new(None));
         let cmd_tx = spawn_backend(event_tx, Arc::clone(&repaint_ctx));
         let profiles = load_saved_profiles();
+        let saved_sessions = if allow_session_persistence {
+            load_saved_sessions()
+        } else {
+            SavedSessionState::default()
+        };
         let install_target = detect_install_target();
 
         let mut app = Self {
@@ -109,8 +131,11 @@ impl CockpitApp {
             draft_ws_user: String::new(),
             draft_ws_pass: String::new(),
             draft_accept_invalid_certs: false,
+            draft_remember_password: true,
             draft_save_profile: true,
             focus_ws_password: false,
+            persist_sessions: allow_session_persistence,
+            restore_on_startup: saved_sessions.restore_on_startup,
             tailscale_hosts: Vec::new(),
             tailscale_loading: true,
             tailscale_error: None,
@@ -141,6 +166,28 @@ impl CockpitApp {
                 target.initial_view.unwrap_or(ViewTab::Overview),
                 target.initial_unit,
             );
+        } else if allow_session_persistence
+            && saved_sessions.restore_on_startup
+            && !saved_sessions.entries.is_empty()
+        {
+            let mut restored_ids = Vec::with_capacity(saved_sessions.entries.len());
+            for entry in saved_sessions.entries {
+                let id = app.start_connection_inner(
+                    entry.profile,
+                    None,
+                    entry.active_tab,
+                    entry.selected_unit,
+                    false,
+                );
+                restored_ids.push(id);
+            }
+            if let Some(&active_id) = restored_ids
+                .get(saved_sessions.active_index)
+                .or_else(|| restored_ids.first())
+            {
+                app.active_session_id = Some(active_id);
+            }
+            app.persist_open_sessions();
         }
 
         app
@@ -153,6 +200,17 @@ impl CockpitApp {
         password: Option<String>,
         initial_tab: ViewTab,
         initial_unit: Option<String>,
+    ) -> u64 {
+        self.start_connection_inner(profile, password, initial_tab, initial_unit, true)
+    }
+
+    fn start_connection_inner(
+        &mut self,
+        profile: ConnectionProfile,
+        password: Option<String>,
+        initial_tab: ViewTab,
+        initial_unit: Option<String>,
+        persist: bool,
     ) -> u64 {
         let id = self.next_session_id;
         self.next_session_id += 1;
@@ -167,7 +225,34 @@ impl CockpitApp {
             profile,
             password,
         });
+        if persist {
+            self.persist_open_sessions();
+        }
         id
+    }
+
+    fn persist_open_sessions(&self) {
+        if !self.persist_sessions {
+            return;
+        }
+        let entries: Vec<SavedSessionEntry> = self
+            .sessions
+            .iter()
+            .map(|s| SavedSessionEntry {
+                profile: s.profile.clone(),
+                active_tab: s.active_tab,
+                selected_unit: s.selected_unit.clone(),
+            })
+            .collect();
+        let active_index = self
+            .active_session_id
+            .and_then(|aid| self.sessions.iter().position(|s| s.id == aid))
+            .unwrap_or(0);
+        save_sessions(&SavedSessionState {
+            restore_on_startup: self.restore_on_startup,
+            active_index,
+            entries,
+        });
     }
 
     fn drain_events(&mut self) {
@@ -913,6 +998,7 @@ impl CockpitApp {
 
                     if let Some(id) = switch_id {
                         self.active_session_id = Some(id);
+                        self.persist_open_sessions();
                     }
                     if let Some(id) = close_id {
                         let _ = self.cmd_tx.send(UiCommand::Disconnect { session_id: id });
@@ -923,6 +1009,7 @@ impl CockpitApp {
                         if self.sessions.is_empty() {
                             self.show_connect_dialog = true;
                         }
+                        self.persist_open_sessions();
                     }
 
                     if ui.button("+ Connect Host").clicked() {
@@ -1152,6 +1239,13 @@ impl CockpitApp {
                                                     "Accept self-signed TLS certs",
                                                 );
                                                 ui.end_row();
+
+                                                ui.label("");
+                                                ui.checkbox(
+                                                    &mut self.draft_remember_password,
+                                                    "Remember password (OS keychain)",
+                                                );
+                                                ui.end_row();
                                             }
                                             TransportKind::Local => {
                                                 ui.label("Command:");
@@ -1199,12 +1293,15 @@ impl CockpitApp {
                                                 } else {
                                                     self.draft_name.trim().to_owned()
                                                 };
-                                                ConnectionProfile::new_ws(
+                                                let mut p = ConnectionProfile::new_ws(
                                                     name,
                                                     url,
                                                     self.draft_ws_user.trim(),
                                                     self.draft_accept_invalid_certs,
-                                                )
+                                                );
+                                                p.remember_password =
+                                                    self.draft_remember_password;
+                                                p
                                             }
                                             TransportKind::Local => {
                                                 let name = if self.draft_name.trim().is_empty() {
@@ -1244,11 +1341,15 @@ impl CockpitApp {
                                                 {
                                                     if p.transport == TransportKind::WebSocket
                                                         && !ws_pass_ready
+                                                        && !(p.remember_password
+                                                            && secrets::load_password(&p.id)
+                                                                .is_some())
                                                     {
                                                         load_ws_draft = Some(p.clone());
                                                     } else {
                                                         let pass = (p.transport
-                                                            == TransportKind::WebSocket)
+                                                            == TransportKind::WebSocket
+                                                            && ws_pass_ready)
                                                             .then(|| ws_pass_val.clone());
                                                         trigger_connect =
                                                             Some((p.clone(), pass, false));
@@ -1267,6 +1368,7 @@ impl CockpitApp {
                                     self.draft_ws_url = p.ws_url;
                                     self.draft_ws_user = p.ws_username;
                                     self.draft_accept_invalid_certs = p.accept_invalid_certs;
+                                    self.draft_remember_password = p.remember_password;
                                     self.focus_ws_password = true;
                                 }
 
@@ -1362,6 +1464,20 @@ impl CockpitApp {
                         ui.add_space(6.0);
                         paint_hairline(ui, self.palette.border);
                         ui.add_space(4.0);
+                        let mut persist_pref_changed = false;
+                        if ui
+                            .checkbox(
+                                &mut self.restore_on_startup,
+                                "Remember & reconnect open hosts on startup",
+                            )
+                            .changed()
+                        {
+                            persist_pref_changed = true;
+                        }
+                        if persist_pref_changed {
+                            self.persist_open_sessions();
+                        }
+                        ui.add_space(2.0);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(
@@ -1379,6 +1495,7 @@ impl CockpitApp {
 
         if let Some(id) = delete_profile_id {
             self.profiles.retain(|p| p.id != id);
+            secrets::delete_password(&id);
             save_profiles(&self.profiles);
         }
 
@@ -2268,6 +2385,7 @@ impl CockpitApp {
         for c in cmds {
             let _ = self.cmd_tx.send(c);
         }
+        self.persist_open_sessions();
     }
 }
 

@@ -1344,6 +1344,9 @@ async fn connect_session(
     profile: ConnectionProfile,
     password: Option<String>,
 ) {
+    let mut ws_password_to_save: Option<String> = None;
+    let prompted_ws_pw: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
+
     let session_res = match profile.transport {
         TransportKind::Ssh => {
             let mut cfg = SshConfig::new(&profile.ssh_target);
@@ -1355,19 +1358,30 @@ async fn connect_session(
             connect_ssh(cfg).await
         }
         TransportKind::WebSocket => {
+            let effective_pw = password.filter(|p| !p.is_empty()).or_else(|| {
+                profile
+                    .remember_password
+                    .then(|| crate::secrets::load_password(&profile.id))
+                    .flatten()
+            });
+            ws_password_to_save = effective_pw.clone();
+
             let mut cfg = WsConfig::new(&profile.ws_url)
                 .accept_invalid_certs(profile.accept_invalid_certs);
             if !profile.ws_username.trim().is_empty() {
                 cfg.username = Some(profile.ws_username.trim().to_owned());
-                cfg.password = password;
+                cfg.password = effective_pw;
             }
             let st_conv = Arc::clone(&state);
+            let pw_cap = Arc::clone(&prompted_ws_pw);
             connect_ws_interactive(cfg, move |challenge| {
                 let st = Arc::clone(&st_conv);
+                let pw_cap = Arc::clone(&pw_cap);
                 async move {
                     let key = format!("login:{session_id}:{}", challenge.id);
                     let (tx, rx) = oneshot::channel();
                     st.login_conversations.lock().await.insert(key.clone(), tx);
+                    let is_secret = !challenge.echo;
                     st.emit(UiEvent::AuthorizePrompt {
                         session_id,
                         challenge: AuthorizeChallenge {
@@ -1381,6 +1395,13 @@ async fn connect_session(
                     });
                     let res = rx.await.ok();
                     st.login_conversations.lock().await.remove(&key);
+                    if is_secret
+                        && let Some(ref reply) = res
+                        && !reply.is_empty()
+                        && let Ok(mut guard) = pw_cap.lock()
+                    {
+                        *guard = Some(reply.clone());
+                    }
                     res
                 }
             })
@@ -1423,6 +1444,22 @@ async fn connect_session(
             return;
         }
     };
+
+    if profile.transport == TransportKind::WebSocket {
+        if profile.remember_password {
+            let secret = ws_password_to_save.or_else(|| {
+                prompted_ws_pw
+                    .lock()
+                    .ok()
+                    .and_then(|mut guard| guard.take())
+            });
+            if let Some(pw) = secret {
+                crate::secrets::store_password(&profile.id, &pw);
+            }
+        } else {
+            crate::secrets::delete_password(&profile.id);
+        }
+    }
 
     let superuser = match SuperuserController::connect(&client).await {
         Ok(su) => su,

@@ -9,7 +9,7 @@ use egui_kittest::kittest::Queryable;
 fn connection_manager_renders_headless() {
     let mut harness = Harness::builder()
         .with_size(egui::Vec2::new(1200.0, 800.0))
-        .build_eframe(|_| CockpitApp::new(None));
+        .build_eframe(|_| CockpitApp::new_without_restore(None));
 
     harness.run();
     assert!(harness.query_by_label("Cockpit 360").is_some());
@@ -17,13 +17,18 @@ fn connection_manager_renders_headless() {
     assert!(harness.query_by_label("SSH Tunnel").is_some());
     assert!(harness.query_by_label("WebSocket").is_some());
     assert!(harness.query_by_label("Tailscale Hosts").is_some());
+    assert!(
+        harness
+            .query_by_label("Remember & reconnect open hosts on startup")
+            .is_some()
+    );
 }
 
 #[test]
 fn app_update_modal_opens_from_masthead() {
     let mut harness = Harness::builder()
         .with_size(egui::Vec2::new(1200.0, 800.0))
-        .build_eframe(|_| CockpitApp::new(None));
+        .build_eframe(|_| CockpitApp::new_without_restore(None));
 
     harness.run_steps(2);
     let ver_btn = format!("v{}", env!("CARGO_PKG_VERSION"));
@@ -37,7 +42,7 @@ fn app_update_modal_opens_from_masthead() {
 fn compact_window_retains_controls_and_stacks_cleanly() {
     let mut harness = Harness::builder()
         .with_size(egui::Vec2::new(580.0, 440.0))
-        .build_eframe(|_| CockpitApp::new(None));
+        .build_eframe(|_| CockpitApp::new_without_restore(None));
 
     harness.run();
     assert!(harness.query_by_label("Cockpit 360").is_some());
@@ -61,7 +66,7 @@ fn local_bridge_session_populates_overview_and_systemd_views() {
     let target = parse_target_uri("local://?view=systemd").unwrap();
     let mut harness = Harness::builder()
         .with_size(egui::Vec2::new(1280.0, 820.0))
-        .build_eframe(move |_| CockpitApp::new(Some(target)));
+        .build_eframe(move |_| CockpitApp::new_without_restore(Some(target)));
 
     let start = Instant::now();
     let mut loaded_systemd = false;

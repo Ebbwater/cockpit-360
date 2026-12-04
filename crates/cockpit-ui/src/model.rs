@@ -2,13 +2,14 @@ use std::collections::{HashMap, VecDeque};
 
 use clap::ValueEnum;
 use cockpit_proto::{AuthorizeChallenge, ServerInfo, SuperuserPrompt, SuperuserState};
+use serde::{Deserialize, Serialize};
 
 use crate::profiles::ConnectionProfile;
 use crate::terminal::TerminalEmulator;
 use crate::widgets::NavIcon;
 
 /// Primary navigation tabs inside an active Cockpit session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 pub enum ViewTab {
     Overview,
     Metrics,
