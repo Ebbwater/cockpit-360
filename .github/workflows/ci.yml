@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux (test, clippy, russh)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Shell script syntax check
+        run: |
+          bash -n deploy/mac/package.sh
+          bash -n deploy/mac/install.sh
+          bash -n deploy/windows/cross-build.sh
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Check pure-Rust russh transport feature
+        run: cargo check -p cockpit-transport --features russh --locked
+
+  cross-platform:
+    name: ${{ matrix.os }} (check & test)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Check pure-Rust russh transport feature
+        run: cargo check -p cockpit-transport --features russh --locked

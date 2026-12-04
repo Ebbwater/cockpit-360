@@ -1,0 +1,43 @@
+[package]
+name = "cockpit-ui"
+description = "Cockpit 360 - cross-platform native egui desktop client for Linux Cockpit"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cockpit-360"
+path = "src/main.rs"
+
+[features]
+default = []
+# Optional sandboxed WebView tab for legacy Cockpit HTML/JS plugins.
+# On Linux this requires WebKitGTK development libraries at compile time.
+webview = ["dep:wry"]
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+clap.workspace = true
+cockpit-proto = { path = "../cockpit-proto" }
+cockpit-transport = { path = "../cockpit-transport" }
+dirs.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "process", "net", "io-util"] }
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+vt100.workspace = true
+wry = { version = "0.58", optional = true }
+
+[dev-dependencies]
+egui_kittest.workspace = true
+
+[build-dependencies]
+winresource = "0.1"

@@ -1,0 +1,341 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use tokio::process::Command;
+
+/// Supported Cockpit connection backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransportKind {
+    Ssh,
+    WebSocket,
+    Local,
+}
+
+impl TransportKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ssh => "SSH",
+            Self::WebSocket => "WebSocket",
+            Self::Local => "Local Bridge",
+        }
+    }
+}
+
+/// Saved or ad-hoc connection profile. Passwords are intentionally excluded from disk persistence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionProfile {
+    pub id: String,
+    pub name: String,
+    pub transport: TransportKind,
+    pub ssh_target: String,
+    pub ssh_port: Option<u16>,
+    pub ssh_identity_file: String,
+    pub ws_url: String,
+    pub ws_username: String,
+    pub accept_invalid_certs: bool,
+}
+
+impl ConnectionProfile {
+    pub fn new_ssh(
+        name: impl Into<String>,
+        target: impl Into<String>,
+        port: Option<u16>,
+    ) -> Self {
+        let name = name.into();
+        let target = target.into();
+        Self {
+            id: format!("ssh:{target}"),
+            name,
+            transport: TransportKind::Ssh,
+            ssh_target: target,
+            ssh_port: port,
+            ssh_identity_file: String::new(),
+            ws_url: "wss://localhost:9090".to_owned(),
+            ws_username: String::new(),
+            accept_invalid_certs: false,
+        }
+    }
+
+    pub fn new_ws(
+        name: impl Into<String>,
+        ws_url: impl Into<String>,
+        username: impl Into<String>,
+        accept_invalid_certs: bool,
+    ) -> Self {
+        let name = name.into();
+        let ws_url = ws_url.into();
+        Self {
+            id: format!("ws:{ws_url}"),
+            name,
+            transport: TransportKind::WebSocket,
+            ssh_target: String::new(),
+            ssh_port: None,
+            ssh_identity_file: String::new(),
+            ws_url,
+            ws_username: username.into(),
+            accept_invalid_certs,
+        }
+    }
+
+    pub fn new_local(name: impl Into<String>) -> Self {
+        Self {
+            id: "local:cockpit-bridge".to_owned(),
+            name: name.into(),
+            transport: TransportKind::Local,
+            ssh_target: String::new(),
+            ssh_port: None,
+            ssh_identity_file: String::new(),
+            ws_url: String::new(),
+            ws_username: String::new(),
+            accept_invalid_certs: false,
+        }
+    }
+
+    pub fn display_endpoint(&self) -> String {
+        match self.transport {
+            TransportKind::Ssh => match self.ssh_port {
+                Some(p) => format!("ssh://{}:{p}", self.ssh_target),
+                None => format!("ssh://{}", self.ssh_target),
+            },
+            TransportKind::WebSocket => self.ws_url.clone(),
+            TransportKind::Local => "local://cockpit-bridge".to_owned(),
+        }
+    }
+}
+
+fn profiles_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("cockpit-360").join("profiles.json"))
+}
+
+fn legacy_profiles_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("cockpit-egui").join("profiles.json"))
+}
+
+fn adjacent_seed_profiles_path() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    for candidate in ["cockpit-360-profiles.json", "profiles.json"] {
+        let p = exe_dir.join(candidate);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn load_saved_profiles() -> Vec<ConnectionProfile> {
+    let raw = profiles_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .or_else(|| legacy_profiles_path().and_then(|p| std::fs::read_to_string(p).ok()))
+        .or_else(|| adjacent_seed_profiles_path().and_then(|p| std::fs::read_to_string(p).ok()));
+    let Some(raw) = raw else {
+        return default_profiles();
+    };
+    serde_json::from_str(&raw).unwrap_or_else(|_| default_profiles())
+}
+
+pub fn save_profiles(profiles: &[ConnectionProfile]) {
+    let Some(path) = profiles_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(profiles) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn default_profiles() -> Vec<ConnectionProfile> {
+    #[cfg(target_os = "linux")]
+    {
+        vec![ConnectionProfile::new_local("Localhost (cockpit-bridge)")]
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Discovered Tailscale node summary from `tailscale status --json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailscaleHost {
+    pub hostname: String,
+    pub dns_name: String,
+    pub tailscale_ip: String,
+    pub os: String,
+    pub online: bool,
+    pub is_self: bool,
+}
+
+#[derive(Deserialize)]
+struct TailscaleStatusJson {
+    #[serde(rename = "Self")]
+    self_node: Option<TailscaleNodeJson>,
+    #[serde(rename = "Peer", default)]
+    peers: BTreeMap<String, TailscaleNodeJson>,
+}
+
+#[derive(Deserialize)]
+struct TailscaleNodeJson {
+    #[serde(rename = "HostName", default)]
+    hostname: String,
+    #[serde(rename = "DNSName", default)]
+    dns_name: String,
+    #[serde(rename = "TailscaleIPs", default)]
+    ips: Vec<String>,
+    #[serde(rename = "OS", default)]
+    os: String,
+    #[serde(rename = "Online", default)]
+    online: bool,
+}
+
+fn resolve_tailscale_binary() -> String {
+    #[cfg(windows)]
+    {
+        if let Some(paths) = std::env::var_os("PATH")
+            && std::env::split_paths(&paths).any(|dir| dir.join("tailscale.exe").is_file())
+        {
+            return "tailscale".to_owned();
+        }
+        for candidate in [
+            r"C:\Program Files\Tailscale\tailscale.exe",
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+        ] {
+            if std::path::Path::new(candidate).is_file() {
+                return candidate.to_owned();
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(paths) = std::env::var_os("PATH")
+            && std::env::split_paths(&paths).any(|dir| dir.join("tailscale").is_file())
+        {
+            return "tailscale".to_owned();
+        }
+        for candidate in [
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+        ] {
+            if std::path::Path::new(candidate).is_file() {
+                return candidate.to_owned();
+            }
+        }
+    }
+    "tailscale".to_owned()
+}
+
+/// Queries local `tailscale status --json` asynchronously to populate candidate hosts.
+pub async fn discover_tailscale_peers() -> Result<Vec<TailscaleHost>, String> {
+    let bin = resolve_tailscale_binary();
+    let mut cmd = Command::new(&bin);
+    cmd.args(["status", "--json"]);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("failed to run `tailscale status --json`: {e}"))?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("tailscale status failed: {}", err.trim()));
+    }
+
+    parse_tailscale_status(&output.stdout)
+}
+
+pub fn parse_tailscale_status(json_bytes: &[u8]) -> Result<Vec<TailscaleHost>, String> {
+    let parsed: TailscaleStatusJson =
+        serde_json::from_slice(json_bytes).map_err(|e| format!("invalid tailscale json: {e}"))?;
+
+    let mut hosts = Vec::new();
+    let push_node = |hosts: &mut Vec<TailscaleHost>, node: TailscaleNodeJson, is_self: bool| {
+        let ip = node
+            .ips
+            .iter()
+            .find(|ip| !ip.contains(':'))
+            .or_else(|| node.ips.first())
+            .cloned()
+            .unwrap_or_default();
+        if node.hostname.is_empty() && ip.is_empty() {
+            return;
+        }
+        hosts.push(TailscaleHost {
+            hostname: node.hostname,
+            dns_name: node.dns_name.trim_end_matches('.').to_owned(),
+            tailscale_ip: ip,
+            os: node.os,
+            online: if is_self { true } else { node.online },
+            is_self,
+        });
+    };
+
+    if let Some(self_node) = parsed.self_node {
+        push_node(&mut hosts, self_node, true);
+    }
+    for (_, peer) in parsed.peers {
+        push_node(&mut hosts, peer, false);
+    }
+
+    hosts.sort_by(|a, b| {
+        b.is_self
+            .cmp(&a.is_self)
+            .then_with(|| b.online.cmp(&a.online))
+            .then_with(|| a.hostname.cmp(&b.hostname))
+    });
+    Ok(hosts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tailscale_status_json() {
+        let sample = br#"{
+            "Self": {
+                "HostName": "k-server",
+                "DNSName": "k-server.tail.ts.net.",
+                "TailscaleIPs": ["100.99.193.22"],
+                "OS": "linux",
+                "Online": true
+            },
+            "Peer": {
+                "nodekey:1": {
+                    "HostName": "db-01",
+                    "DNSName": "db-01.tail.ts.net.",
+                    "TailscaleIPs": ["fd7a::1", "100.64.0.9"],
+                    "OS": "linux",
+                    "Online": true
+                }
+            }
+        }"#;
+        let hosts = parse_tailscale_status(sample).unwrap();
+        assert_eq!(hosts.len(), 2);
+        assert!(hosts[0].is_self);
+        assert_eq!(hosts[1].tailscale_ip, "100.64.0.9");
+        assert_eq!(hosts[1].dns_name, "db-01.tail.ts.net");
+    }
+
+    #[test]
+    fn roundtrips_connection_profile_seed_json() {
+        let profiles = vec![
+            ConnectionProfile::new_ssh("host-a", "user@host-a.example.ts.net", None),
+            ConnectionProfile::new_ws(
+                "host-a WSS",
+                "wss://host-a.example.ts.net:9090",
+                "user",
+                true,
+            ),
+        ];
+        let json = serde_json::to_string_pretty(&profiles).unwrap();
+        let parsed: Vec<ConnectionProfile> = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, profiles);
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "cockpit-proto"
+description = "Zero-UI protocol library, wire codec, and typed channel multiplexer for Linux Cockpit"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "macros", "rt"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+futures-util.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "io-util", "process"] }
+
+[[bench]]
+name = "proto_bench"
+harness = false

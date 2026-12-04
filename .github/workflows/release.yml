@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package-macos:
+    name: Package macOS (arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build, ad-hoc sign, and package Cockpit 360.app
+        run: bash deploy/mac/package.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            dist/mac/Cockpit-360-macOS.zip
+            dist/mac/Cockpit-360-macOS.zip.sha256
+          if-no-files-found: error
+
+  package-windows:
+    name: Package Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          $env:CARGO_INCREMENTAL = "0"
+          $env:CARGO_PROFILE_RELEASE_DEBUG = "0"
+          $env:CARGO_PROFILE_RELEASE_STRIP = "symbols"
+          cargo build --release --locked -p cockpit-ui
+
+      - name: Stage Windows archive & SHA-256
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/windows/stage | Out-Null
+          Copy-Item target/release/cockpit-360.exe dist/windows/stage/cockpit-360.exe
+          Copy-Item README.md dist/windows/stage/README.md
+          Copy-Item LICENSE-MIT dist/windows/stage/LICENSE-MIT
+          Copy-Item LICENSE-APACHE dist/windows/stage/LICENSE-APACHE
+          Compress-Archive -Path dist/windows/stage/* -DestinationPath dist/windows/Cockpit-360-Windows-x86_64.zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 dist/windows/Cockpit-360-Windows-x86_64.zip).Hash.ToLower()
+          "$hash  Cockpit-360-Windows-x86_64.zip" | Out-File -Encoding ascii -NoNewline dist/windows/Cockpit-360-Windows-x86_64.zip.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/windows/Cockpit-360-Windows-x86_64.zip
+            dist/windows/Cockpit-360-Windows-x86_64.zip.sha256
+          if-no-files-found: error
+
+  package-linux:
+    name: Package Linux (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: |
+          CARGO_INCREMENTAL=0 \
+          CARGO_PROFILE_RELEASE_DEBUG=0 \
+          CARGO_PROFILE_RELEASE_STRIP=symbols \
+            cargo build --release --locked -p cockpit-ui
+
+      - name: Stage Linux tarball & SHA-256
+        run: |
+          mkdir -p dist/linux/cockpit-360
+          cp target/release/cockpit-360 dist/linux/cockpit-360/cockpit-360
+          chmod +x dist/linux/cockpit-360/cockpit-360
+          cp README.md dist/linux/cockpit-360/README.md
+          cp LICENSE-MIT dist/linux/cockpit-360/LICENSE-MIT
+          cp LICENSE-APACHE dist/linux/cockpit-360/LICENSE-APACHE
+          (
+            cd dist/linux
+            tar -czf Cockpit-360-Linux-x86_64.tar.gz cockpit-360
+            sha256sum Cockpit-360-Linux-x86_64.tar.gz > Cockpit-360-Linux-x86_64.tar.gz.sha256
+          )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            dist/linux/Cockpit-360-Linux-x86_64.tar.gz
+            dist/linux/Cockpit-360-Linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package-macos, package-windows, package-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

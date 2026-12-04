@@ -1,0 +1,23 @@
+pub mod accounts;
+pub mod files;
+pub mod logs;
+pub mod metrics;
+pub mod network;
+pub mod overview;
+pub mod plugins;
+pub mod storage;
+pub mod systemd;
+pub mod terminal;
+pub mod updates;
+
+pub use accounts::render_accounts;
+pub use files::render_files;
+pub use logs::render_journal;
+pub use metrics::render_metrics;
+pub use network::render_network;
+pub use overview::render_overview;
+pub use plugins::render_plugins;
+pub use storage::render_storage;
+pub use systemd::render_systemd;
+pub use terminal::render_terminal;
+pub use updates::render_updates;

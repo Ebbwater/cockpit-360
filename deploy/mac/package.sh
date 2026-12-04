@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Cockpit 360.app bundle builder for Apple Silicon macOS (run ON macOS).
+#
+# Usage:
+#   bash deploy/mac/package.sh [--target-dir <dir>] [--skip-build] [--seed-profiles <path>]
+set -euo pipefail
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "deploy/mac/package.sh must run on macOS (requires iconutil & ditto)." >&2
+  exit 1
+fi
+for tool in cargo iconutil ditto python3 codesign; do
+  command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 1; }
+done
+
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$REPO"
+
+TARGET_DIR="$REPO/target"
+SKIP_BUILD=false
+SEED_PROFILES=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --target-dir)
+      [[ $# -ge 2 ]] || { echo "--target-dir requires a path" >&2; exit 1; }
+      TARGET_DIR="$2"
+      shift 2
+      ;;
+    --skip-build)
+      SKIP_BUILD=true
+      shift
+      ;;
+    --seed-profiles)
+      [[ $# -ge 2 ]] || { echo "--seed-profiles requires a path" >&2; exit 1; }
+      SEED_PROFILES="$2"
+      shift 2
+      ;;
+    *)
+      echo "unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+VERSION="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+[[ -n "$VERSION" ]] || VERSION="0.1.0"
+BUILD="$(date +%Y%m%d%H%M%S)"
+
+if [[ "$SKIP_BUILD" != true ]]; then
+  echo "== release build (cockpit-360 $VERSION)"
+  CARGO_INCREMENTAL=0 \
+  CARGO_PROFILE_RELEASE_DEBUG=0 \
+  CARGO_PROFILE_RELEASE_STRIP=symbols \
+    cargo build --release --locked -p cockpit-ui --target-dir "$TARGET_DIR"
+fi
+
+BIN="$TARGET_DIR/release/cockpit-360"
+[[ -x "$BIN" ]] || { echo "missing compiled binary at $BIN" >&2; exit 1; }
+
+OUT_DIR="$REPO/dist/mac"
+APP="$OUT_DIR/Cockpit 360.app"
+CONTENTS="$APP/Contents"
+mkdir -p "$OUT_DIR"
+rm -rf "$APP"
+mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
+
+echo "== binary"
+cp "$BIN" "$CONTENTS/MacOS/cockpit-360"
+chmod +x "$CONTENTS/MacOS/cockpit-360"
+
+if [[ -n "$SEED_PROFILES" ]]; then
+  [[ -f "$SEED_PROFILES" ]] || { echo "missing seed profiles file: $SEED_PROFILES" >&2; exit 1; }
+  cp "$SEED_PROFILES" "$CONTENTS/MacOS/cockpit-360-profiles.json"
+fi
+
+echo "== icon (.icns)"
+ICON_WORK="$(mktemp -d)"
+ICONSET="$ICON_WORK/Cockpit360.iconset"
+python3 "$REPO/deploy/mac/icon_gen.py" "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$CONTENTS/Resources/Cockpit360.icns"
+rm -rf "$ICON_WORK"
+
+echo "== Info.plist"
+cat > "$CONTENTS/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Cockpit 360</string>
+  <key>CFBundleDisplayName</key>
+  <string>Cockpit 360</string>
+  <key>CFBundleIdentifier</key>
+  <string>net.ebbwater.cockpit360</string>
+  <key>CFBundleVersion</key>
+  <string>$BUILD</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$VERSION</string>
+  <key>CFBundleExecutable</key>
+  <string>cockpit-360</string>
+  <key>CFBundleIconFile</key>
+  <string>Cockpit360</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+EOF
+
+codesign -s - --deep --force "$APP"
+codesign --verify --deep --strict "$APP"
+
+ZIP="$OUT_DIR/Cockpit-360-macOS.zip"
+rm -f "$ZIP" "$ZIP.sha256"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+( cd "$OUT_DIR" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256" )
+
+unzip -tq "$ZIP" >/dev/null
+magic="$(head -c 4 "$CONTENTS/MacOS/cockpit-360" | od -An -tx1 | tr -d ' \n')"
+echo "packaged: $APP (Mach-O magic=$magic, zip=$(du -sh "$ZIP" | awk '{print $1}'))"

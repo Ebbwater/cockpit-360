@@ -1,0 +1,272 @@
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use cockpit_ui::{CockpitApp, parse_target_uri};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+#[test]
+fn connection_manager_renders_headless() {
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1200.0, 800.0))
+        .build_eframe(|_| CockpitApp::new(None));
+
+    harness.run();
+    assert!(harness.query_by_label("Cockpit 360").is_some());
+    assert!(harness.query_by_label("Connect to Linux Cockpit Host").is_some());
+    assert!(harness.query_by_label("SSH Tunnel").is_some());
+    assert!(harness.query_by_label("WebSocket").is_some());
+    assert!(harness.query_by_label("Tailscale Hosts").is_some());
+}
+
+#[test]
+fn compact_window_retains_controls_and_stacks_cleanly() {
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(580.0, 440.0))
+        .build_eframe(|_| CockpitApp::new(None));
+
+    harness.run();
+    assert!(harness.query_by_label("Cockpit 360").is_some());
+    assert!(harness.query_by_label("SSH Tunnel").is_some());
+    assert!(harness.query_by_label("Search (Ctrl+K)").is_some());
+    assert!(harness.query_by_label("Light Theme").is_some());
+}
+
+#[test]
+fn local_bridge_session_populates_overview_and_systemd_views() {
+    if std::process::Command::new("cockpit-bridge")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_err()
+    {
+        return;
+    }
+
+    let target = parse_target_uri("local://?view=systemd").unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1280.0, 820.0))
+        .build_eframe(move |_| CockpitApp::new(Some(target)));
+
+    let start = Instant::now();
+    let mut loaded_systemd = false;
+    while start.elapsed() < Duration::from_secs(12) {
+        harness.run_steps(1);
+        if harness.query_by_label("systemd Units").is_some()
+            && harness.query_by_label("Systemd").is_none()
+        {
+            // "Systemd (N)" label replaces plain "Systemd" once units arrive
+            loaded_systemd = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    assert!(
+        loaded_systemd,
+        "expected systemd units view to populate from local cockpit-bridge"
+    );
+
+    // Switch to Overview tab and verify it renders
+    harness.get_by_label("Overview").click();
+    harness.run();
+    assert!(harness.query_by_label("System Overview").is_some());
+
+    // Switch to Journal Logs tab (starts live journalctl -f stream, so use run_steps)
+    harness.get_by_label("Journal Logs").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Live Journal Logs").is_some());
+
+    // Switch through Storage, Network, Files, and Plugins tabs while journal stream is active
+    harness.get_by_label("Storage").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Mounted Filesystems").is_some());
+
+    harness.get_by_label("Network").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Networking").is_some());
+
+    harness.get_by_label("Files").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Remote Files (fsread1 / fswatch1 / fsreplace1)").is_some());
+
+    harness.get_by_label("Plugins").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Legacy Cockpit Plugins").is_some());
+
+    // Switch through the remaining views: Metrics, Accounts, Updates, Terminal, and Overview Hardware Info
+    harness.get_by_label("Metrics").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Metrics & History").is_some());
+
+    harness.get_by_label("Accounts").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("+ Create Account").is_some());
+
+    harness.get_by_label("Updates").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Software Updates").is_some());
+
+    harness.get_by_label("Terminal").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Interactive PTY Terminal").is_some());
+
+    harness.get_by_label("Overview").click();
+    harness.run_steps(2);
+    harness.get_by_label("Hardware Info").click();
+    let hw_start = Instant::now();
+    let mut hw_loaded = false;
+    while hw_start.elapsed() < Duration::from_secs(6) {
+        harness.run_steps(1);
+        if harness.query_by_label("PCI Devices").is_some() {
+            hw_loaded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(hw_loaded, "expected Hardware Info PCI Devices to populate");
+    harness.get_by_label("Summary").click();
+    harness.run_steps(2);
+
+    // Toggle theme Dark -> Light -> Dark and verify masthead Quick Jump palette works
+    harness.get_by_label("Light Theme").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Dark Theme").is_some());
+    harness.get_by_label("Dark Theme").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Light Theme").is_some());
+
+    harness.get_by_label("Search (Ctrl+K)").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Quick Jump (Ctrl+K)").is_some());
+    harness.get_by_label("[Page] Metrics").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Metrics & History").is_some());
+
+    // Toggle collapsible sidebar cleanly via masthead
+    harness.get_by_label("Hide Nav").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Show Nav").is_some());
+    harness.get_by_label("Show Nav").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hide Nav").is_some());
+}
+
+#[test]
+fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
+    use cockpit_proto::{CockpitClient, ControlMessage, InitOptions};
+    use cockpit_transport::{WsConfig, connect_local, connect_ws};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn http_get(addr: &str, path: &str) -> Vec<u8> {
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        tcp.write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut raw = Vec::new();
+        tcp.read_to_end(&mut raw).await.unwrap();
+        raw
+    }
+
+    if std::process::Command::new("cockpit-bridge")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_err()
+    {
+        return;
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let session = connect_local(None).await.unwrap();
+        let client = CockpitClient::connect(session.tx, session.rx, InitOptions::default())
+            .await
+            .unwrap();
+        let proxy = cockpit_ui::webview::start_plugin_proxy(client.clone())
+            .await
+            .expect("start plugin proxy");
+
+        // 1. Fetch /manifests.json over HTTP from the loopback proxy (`http-stream1`).
+        let addr = proxy.base_url.strip_prefix("http://").unwrap();
+        let manifests_raw = http_get(addr, "/manifests.json").await;
+        let manifests_resp = String::from_utf8_lossy(&manifests_raw);
+        assert!(
+            manifests_resp.starts_with("HTTP/1.1 200 OK"),
+            "unexpected HTTP resp: {manifests_resp}"
+        );
+        assert!(
+            manifests_resp.contains("\"system\""),
+            "missing system package manifest"
+        );
+
+        // 2. Verify `/cockpit/@localhost/<pkg>/...` prefix normalization + package HTTP stream.
+        let pkg_raw = http_get(addr, "/cockpit/@localhost/system/index.html").await;
+        let pkg_resp = String::from_utf8_lossy(&pkg_raw);
+        assert!(
+            pkg_resp.starts_with("HTTP/1.1 200 OK"),
+            "expected normalized package path to return 200 OK, got: {}",
+            pkg_resp.lines().next().unwrap_or("")
+        );
+
+        // 3. Verify `/cockpit/static/branding.css` serves branding CSS.
+        let css_raw = http_get(addr, "/cockpit/static/branding.css").await;
+        let css_resp = String::from_utf8_lossy(&css_raw);
+        assert!(
+            css_resp.starts_with("HTTP/1.1 200 OK"),
+            "expected branding CSS 200 OK, got: {css_resp}"
+        );
+
+        // 4. Connect over WebSocket `/cockpit/socket` to the same loopback proxy!
+        let ws_session = connect_ws(WsConfig::new(format!("ws://{addr}/cockpit/socket")))
+            .await
+            .expect("connect_ws to PluginProxy");
+        let ws_client =
+            CockpitClient::connect(ws_session.tx, ws_session.rx, InitOptions::default())
+                .await
+                .expect("init via PluginProxy WebSocket");
+        let dbus = cockpit_proto::DbusChannel::open(
+            &ws_client,
+            cockpit_proto::DbusOpenOptions::system("org.freedesktop.systemd1"),
+        )
+        .await
+        .expect("open dbus via PluginProxy");
+        let version = dbus
+            .get_property(
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+                "Version",
+            )
+            .await
+            .expect("read systemd Version via PluginProxy");
+        assert!(version.as_str().is_some());
+
+        // 5. Verify ControlMessage::Options (used for plugin PTY resize) relays over WS.
+        let mut opts = serde_json::Map::new();
+        opts.insert(
+            "window".into(),
+            serde_json::json!({ "rows": 40, "cols": 120 }),
+        );
+        ws_client
+            .send_control(ControlMessage::Options {
+                channel: "99".into(),
+                options: opts,
+            })
+            .await
+            .expect("relay ControlMessage::Options over PluginProxy WS");
+
+        ws_client.shutdown().await;
+        drop(proxy);
+        client.shutdown().await;
+    });
+}
