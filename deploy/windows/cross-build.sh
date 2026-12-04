@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cross-builds Cockpit 360 for Windows (`x86_64-pc-windows-gnullvm`) on Linux
-# with static CRT/unwind and embedded `.ico` + `VERSIONINFO`, into dist/kyler-desktop/.
+# with static CRT/unwind and embedded `.ico` + `VERSIONINFO`, into dist/windows/.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -21,7 +21,7 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-feature=+crt-
 cd "$REPO"
 cargo build --release --locked --target "$TARGET" -p cockpit-ui
 
-OUT_EXE="$REPO/dist/kyler-desktop/cockpit-360.exe"
+OUT_EXE="${COCKPIT_WIN_OUT:-$REPO/dist/windows/cockpit-360.exe}"
 mkdir -p "$(dirname "$OUT_EXE")"
 cp "$REPO/target/$TARGET/release/cockpit-360.exe" "$OUT_EXE"
 

@@ -121,19 +121,10 @@ pub async fn discover_host_plugins(client: &CockpitClient) -> Result<Vec<Discove
             }
         }
 
-        // Known defaults for btop / mac-btop if terminal.js couldn't be parsed
+        // Known default for btop if terminal.js couldn't be parsed
         if pkg_id == "btop" && pty_spawn.is_none() {
             kind = PluginKind::PtyCommand;
             pty_spawn = Some(vec!["btop".to_owned()]);
-            pty_environ = vec!["TERM=xterm-256color".to_owned()];
-        } else if pkg_id == "mac-btop" && pty_spawn.is_none() {
-            kind = PluginKind::PtyCommand;
-            pty_spawn = Some(vec![
-                "ssh".into(),
-                "-t".into(),
-                "kyler@100.73.183.75".into(),
-                "/opt/homebrew/bin/btop".into(),
-            ]);
             pty_environ = vec!["TERM=xterm-256color".to_owned()];
         }
 
@@ -175,12 +166,7 @@ type MapLike = HashMap<String, Value>;
 fn is_native_enhanced_pkg(id: &str) -> bool {
     matches!(
         id,
-        "processes"
-            | "ragchat"
-            | "cockpit-tailscale"
-            | "cockpit-tailscaled"
-            | "hangar"
-            | "explorer"
+        "processes" | "cockpit-tailscale" | "cockpit-tailscaled" | "explorer"
     )
 }
 
@@ -390,31 +376,31 @@ mod tests {
 
     #[test]
     fn extracts_iframe_and_pty_from_real_plugin_shapes() {
-        let iframe_html = r#"<!DOCTYPE html><html><body><iframe id="f" src="https://beszel.ebbwater.net/" allowfullscreen></iframe></body></html>"#;
+        let iframe_html = r#"<!DOCTYPE html><html><body><iframe id="f" src="https://status.example.com/" allowfullscreen></iframe></body></html>"#;
         assert_eq!(
             extract_external_url_from_html(iframe_html).as_deref(),
-            Some("https://beszel.ebbwater.net/")
+            Some("https://status.example.com/")
         );
 
-        let link_html = r#"<a class="button" href="https://hermes.ebbwater.net/chat" target="_blank">Open</a>"#;
+        let link_html = r#"<a class="button" href="https://chat.example.com/chat" target="_blank">Open</a>"#;
         assert_eq!(
             extract_external_url_from_html(link_html).as_deref(),
-            Some("https://hermes.ebbwater.net/chat")
+            Some("https://chat.example.com/chat")
         );
 
-        let mac_btop_js = r#"
-            var SSH_TARGET = "kyler@100.73.183.75";
+        let pty_js = r#"
+            var SSH_TARGET = "alice@100.64.0.20";
             var channel = cockpit.channel({
                 payload: "stream",
-                spawn: ["ssh", "-t", SSH_TARGET, "/opt/homebrew/bin/btop"],
+                spawn: ["ssh", "-t", SSH_TARGET, "/usr/bin/btop"],
                 environ: ["TERM=xterm-256color"],
                 pty: true
             });
         "#;
-        let (argv, env) = extract_pty_spawn_from_js(mac_btop_js).unwrap();
+        let (argv, env) = extract_pty_spawn_from_js(pty_js).unwrap();
         assert_eq!(
             argv,
-            vec!["ssh", "-t", "kyler@100.73.183.75", "/opt/homebrew/bin/btop"]
+            vec!["ssh", "-t", "alice@100.64.0.20", "/usr/bin/btop"]
         );
         assert_eq!(env, vec!["TERM=xterm-256color"]);
     }

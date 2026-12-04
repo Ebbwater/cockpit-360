@@ -731,43 +731,9 @@ impl CockpitApp {
                         s.processes_updated = "live".into();
                     }
                 }
-                UiEvent::RagHealthUpdated { session_id, health } => {
-                    if let Some(s) = self.find_session_mut(session_id) {
-                        match health {
-                            Ok(h) => {
-                                s.rag_status_msg = format!("{} chunks ready", h.chunks);
-                                s.rag_health = Some(h);
-                            }
-                            Err(err) => {
-                                s.rag_health = None;
-                                s.rag_status_msg = err;
-                            }
-                        }
-                    }
-                }
-                UiEvent::RagAnswerReceived { session_id, turn } => {
-                    if let Some(s) = self.find_session_mut(session_id) {
-                        s.rag_busy = false;
-                        s.rag_messages.push(turn);
-                    }
-                }
                 UiEvent::TailscalePluginUpdated { session_id, state } => {
                     if let Some(s) = self.find_session_mut(session_id) {
                         s.tailscale_plugin = state;
-                    }
-                }
-                UiEvent::HangarPluginUpdated { session_id, state } => {
-                    if let Some(s) = self.find_session_mut(session_id) {
-                        s.hangar_plugin = state;
-                    }
-                }
-                UiEvent::ExternalPluginStatusUpdated {
-                    session_id,
-                    package,
-                    status,
-                } => {
-                    if let Some(s) = self.find_session_mut(session_id) {
-                        s.external_plugin_status.insert(package, status);
                     }
                 }
             }
@@ -1708,25 +1674,10 @@ impl CockpitApp {
             "processes" => {
                 let _ = self.cmd_tx.send(UiCommand::RefreshProcesses { session_id });
             }
-            "ragchat" => {
-                let _ = self.cmd_tx.send(UiCommand::RagHealth { session_id });
-            }
             "cockpit-tailscale" | "cockpit-tailscaled" => {
                 let _ = self
                     .cmd_tx
                     .send(UiCommand::RefreshTailscalePlugin { session_id });
-            }
-            "hangar" => {
-                let _ = self
-                    .cmd_tx
-                    .send(UiCommand::RefreshHangarPlugin { session_id });
-            }
-            "monitor" | "caddydash" | "dockermap" | "homelab" | "topology"
-            | "ebbwater-api" | "fleet" => {
-                let _ = self.cmd_tx.send(UiCommand::RefreshExternalPluginStatus {
-                    session_id,
-                    package: pkg,
-                });
             }
             _ => {
                 if let Some(s) = self.sessions.iter().find(|s| s.id == session_id)

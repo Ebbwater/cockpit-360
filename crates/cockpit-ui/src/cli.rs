@@ -182,9 +182,9 @@ mod tests {
 
     #[test]
     fn parses_ssh_uri_with_unit_and_port() {
-        let parsed = parse_target_uri("ssh://kyler@100.99.193.22:2222?unit=nginx.service").unwrap();
+        let parsed = parse_target_uri("ssh://alice@192.0.2.10:2222?unit=nginx.service").unwrap();
         assert_eq!(parsed.profile.transport, TransportKind::Ssh);
-        assert_eq!(parsed.profile.ssh_target, "kyler@100.99.193.22");
+        assert_eq!(parsed.profile.ssh_target, "alice@192.0.2.10");
         assert_eq!(parsed.profile.ssh_port, Some(2222));
         assert_eq!(parsed.initial_unit.as_deref(), Some("nginx.service"));
         assert_eq!(parsed.initial_view, Some(ViewTab::Systemd));
@@ -193,10 +193,10 @@ mod tests {
     #[test]
     fn parses_wss_uri_with_insecure_flag_and_view() {
         let parsed =
-            parse_target_uri("wss://admin@k-server:9090?accept_invalid_certs=true&view=logs")
+            parse_target_uri("wss://admin@cockpit.example:9090?accept_invalid_certs=true&view=logs")
                 .unwrap();
         assert_eq!(parsed.profile.transport, TransportKind::WebSocket);
-        assert_eq!(parsed.profile.ws_url, "wss://k-server:9090");
+        assert_eq!(parsed.profile.ws_url, "wss://cockpit.example:9090");
         assert_eq!(parsed.profile.ws_username, "admin");
         assert!(parsed.profile.accept_invalid_certs);
         assert_eq!(parsed.initial_view, Some(ViewTab::Logs));

@@ -300,9 +300,9 @@ mod tests {
     fn parses_tailscale_status_json() {
         let sample = br#"{
             "Self": {
-                "HostName": "k-server",
-                "DNSName": "k-server.tail.ts.net.",
-                "TailscaleIPs": ["100.99.193.22"],
+                "HostName": "linux-box",
+                "DNSName": "linux-box.tail.ts.net.",
+                "TailscaleIPs": ["100.64.0.10"],
                 "OS": "linux",
                 "Online": true
             },

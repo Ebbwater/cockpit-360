@@ -32,10 +32,7 @@ use collectors::{
     collect_accounts, collect_hardware_info, collect_overview_snapshot, collect_storage_and_net,
     collect_updates, list_remote_dir, run_account_command, run_install_updates,
 };
-use plugin_data::{
-    fetch_external_plugin_status, fetch_hangar_state, fetch_processes, fetch_rag_answer,
-    fetch_rag_health, fetch_tailscale_plugin, signal_process,
-};
+use plugin_data::{fetch_processes, fetch_tailscale_plugin, signal_process};
 
 /// Spawns the background Tokio runtime thread that drives all Cockpit sessions and
 /// emits [`UiEvent`] notifications back to the `egui` main thread.
@@ -1291,23 +1288,6 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                 }),
             }
         }
-        UiCommand::RagHealth { session_id } => {
-            let Some(rt) = get_runtime(&state, session_id).await else {
-                return;
-            };
-            let health = fetch_rag_health(&rt).await;
-            state.emit(UiEvent::RagHealthUpdated { session_id, health });
-        }
-        UiCommand::RagAsk {
-            session_id,
-            question,
-        } => {
-            let Some(rt) = get_runtime(&state, session_id).await else {
-                return;
-            };
-            let turn = fetch_rag_answer(&rt, &question).await;
-            state.emit(UiEvent::RagAnswerReceived { session_id, turn });
-        }
         UiCommand::RefreshTailscalePlugin { session_id } => {
             let Some(rt) = get_runtime(&state, session_id).await else {
                 return;
@@ -1341,30 +1321,6 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                     is_error: true,
                 }),
             }
-        }
-        UiCommand::RefreshHangarPlugin { session_id } => {
-            let Some(rt) = get_runtime(&state, session_id).await else {
-                return;
-            };
-            let hs = fetch_hangar_state(&rt).await;
-            state.emit(UiEvent::HangarPluginUpdated {
-                session_id,
-                state: hs,
-            });
-        }
-        UiCommand::RefreshExternalPluginStatus {
-            session_id,
-            package,
-        } => {
-            let Some(rt) = get_runtime(&state, session_id).await else {
-                return;
-            };
-            let status = fetch_external_plugin_status(&rt, &package).await;
-            state.emit(UiEvent::ExternalPluginStatusUpdated {
-                session_id,
-                package,
-                status,
-            });
         }
     }
 }

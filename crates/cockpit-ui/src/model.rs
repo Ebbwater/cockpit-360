@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use clap::ValueEnum;
 use cockpit_proto::{AuthorizeChallenge, ServerInfo, SuperuserPrompt, SuperuserState};
@@ -436,23 +436,6 @@ pub enum ProcessSortKey {
     Cmd,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct RagHealthInfo {
-    pub ok: bool,
-    pub chunks: u64,
-    pub chunk_version: u64,
-    pub chat_model: String,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct RagChatTurn {
-    pub question: String,
-    pub answer: String,
-    pub sources: Vec<String>,
-    pub is_error: bool,
-}
-
 #[derive(Debug, Clone)]
 pub struct TailscalePeerRow {
     pub hostname: String,
@@ -479,128 +462,6 @@ pub struct TailscalePluginState {
     pub self_ips: Vec<String>,
     pub peers: Vec<TailscalePeerRow>,
     pub daemon_state: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct HangarPluginState {
-    pub loading: bool,
-    pub admin_required: bool,
-    pub version: String,
-    pub repo_files: Vec<String>,
-    pub job_files: Vec<String>,
-    pub timers: Vec<(String, String, String)>,
-    pub logbook_tail: String,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub enum ExternalPluginStatus {
-    Loading,
-    Monitor {
-        fail2ban: Vec<(String, u64, String)>,
-        reboot_required: bool,
-        reboot_packages: Vec<String>,
-        disk_pct: f64,
-        disk_free_gb: f64,
-        alerts_note: String,
-    },
-    Caddy {
-        instances: Vec<CaddyInstanceStatus>,
-    },
-    DockerMap {
-        hosts: Vec<DockerHostStatus>,
-    },
-    HomelabCatalog {
-        hosts: Vec<HomelabHostStatus>,
-    },
-    Topology {
-        read_at: String,
-        endpoints: Vec<TopologyEndpointStatus>,
-        interfaces: Vec<TopologyInterfaceStatus>,
-    },
-    EbbwaterApi {
-        health_json: String,
-        triage_quiet: Option<bool>,
-        triage_checked_at: String,
-        prefilter_hits: Vec<(String, String)>,
-        raw_summary: String,
-    },
-    Fleet {
-        raw_summary: String,
-    },
-    Error(String),
-}
-
-#[derive(Debug, Clone)]
-pub struct CaddyInstanceStatus {
-    pub name: String,
-    pub status: String,
-    pub caddyfile: String,
-    pub sites: Vec<CaddySiteStatus>,
-}
-
-#[derive(Debug, Clone)]
-pub struct CaddySiteStatus {
-    pub domain: String,
-    pub upstream: String,
-    pub cert_expiry: String,
-    pub cert_days: i64,
-}
-
-#[derive(Debug, Clone)]
-pub struct DockerHostStatus {
-    pub name: String,
-    pub ip: String,
-    pub htype: String,
-    pub error: Option<String>,
-    pub containers: Vec<DockerContainerStatus>,
-}
-
-#[derive(Debug, Clone)]
-pub struct DockerContainerStatus {
-    pub name: String,
-    pub image: String,
-    pub status: String,
-    pub ports: String,
-    pub up: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct HomelabHostStatus {
-    pub name: String,
-    pub ip: String,
-    pub services: Vec<HomelabServiceStatus>,
-}
-
-#[derive(Debug, Clone)]
-pub struct HomelabServiceStatus {
-    pub name: String,
-    pub port: u16,
-    pub desc: String,
-    pub up: bool,
-    pub url: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct TopologyEndpointStatus {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub url: String,
-    pub healthy: bool,
-    pub latency_ms: u64,
-    pub tool_count: u64,
-    pub desc: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct TopologyInterfaceStatus {
-    pub name: String,
-    pub role: String,
-    pub url: String,
-    pub healthy: bool,
-    pub latency_ms: u64,
-    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -985,26 +846,12 @@ pub enum UiCommand {
         pid: u32,
         signal: String,
     },
-    RagHealth {
-        session_id: u64,
-    },
-    RagAsk {
-        session_id: u64,
-        question: String,
-    },
     RefreshTailscalePlugin {
         session_id: u64,
     },
     TailscaleServiceAction {
         session_id: u64,
         action: UnitAction,
-    },
-    RefreshHangarPlugin {
-        session_id: u64,
-    },
-    RefreshExternalPluginStatus {
-        session_id: u64,
-        package: String,
     },
     DiscoverTailscale,
 }
@@ -1184,26 +1031,9 @@ pub enum UiEvent {
         rows: Vec<ProcessRow>,
         error: Option<String>,
     },
-    RagHealthUpdated {
-        session_id: u64,
-        health: Result<RagHealthInfo, String>,
-    },
-    RagAnswerReceived {
-        session_id: u64,
-        turn: RagChatTurn,
-    },
     TailscalePluginUpdated {
         session_id: u64,
         state: TailscalePluginState,
-    },
-    HangarPluginUpdated {
-        session_id: u64,
-        state: HangarPluginState,
-    },
-    ExternalPluginStatusUpdated {
-        session_id: u64,
-        package: String,
-        status: ExternalPluginStatus,
     },
     TailscaleDiscovered {
         hosts: Result<Vec<crate::profiles::TailscaleHost>, String>,
@@ -1331,14 +1161,7 @@ pub struct HostSessionState {
     pub processes_updated: String,
     pub processes_error: Option<String>,
     pub selected_pid: Option<u32>,
-    pub rag_health: Option<RagHealthInfo>,
-    pub rag_status_msg: String,
-    pub rag_messages: Vec<RagChatTurn>,
-    pub rag_input: String,
-    pub rag_busy: bool,
     pub tailscale_plugin: TailscalePluginState,
-    pub hangar_plugin: HangarPluginState,
-    pub external_plugin_status: BTreeMap<String, ExternalPluginStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1486,14 +1309,7 @@ impl HostSessionState {
             processes_updated: String::new(),
             processes_error: None,
             selected_pid: None,
-            rag_health: None,
-            rag_status_msg: "Click Connect / Refresh to check RAG service".to_owned(),
-            rag_messages: Vec::new(),
-            rag_input: String::new(),
-            rag_busy: false,
             tailscale_plugin: TailscalePluginState::default(),
-            hangar_plugin: HangarPluginState::default(),
-            external_plugin_status: BTreeMap::new(),
         }
     }
 
