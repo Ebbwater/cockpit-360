@@ -3,8 +3,8 @@ use egui::{Grid, RichText, ScrollArea, Ui};
 use crate::model::{HostSessionState, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    badge_chip, card_frame, cockpit_card, format_bytes, hscroll_table, page_header, primary_button,
-    responsive_pair, status_pill, wide_or_vscroll,
+    SplitConfig, badge_chip, card_frame, cockpit_card, format_bytes, hscroll_table, page_header,
+    primary_button, responsive_split, status_pill, wide_or_vscroll,
 };
 
 pub fn render_files(
@@ -78,19 +78,17 @@ pub fn render_files(
     ui.add_space(8.0);
     let avail = ui.available_size();
     let wide = avail.x >= 720.0;
-    let dir_h = if wide {
-        (avail.y - 84.0).max(140.0)
-    } else {
-        (avail.y * 0.36).clamp(150.0, 260.0)
-    };
-    let ed_h = if wide {
-        (avail.y - 114.0).max(140.0)
-    } else {
-        260.0
-    };
+    let narrow_dir_h = (avail.y * 0.36).clamp(150.0, 260.0);
+    let narrow_ed_h = (avail.y * 0.48).clamp(220.0, 360.0);
 
     wide_or_vscroll(ui, wide, "files_narrow_outer", |ui| {
-        responsive_pair(ui, 720.0, |ui, pane| {
+        responsive_split(
+            ui,
+            SplitConfig::new("files_split")
+                .breakpoint(720.0)
+                .default_fraction(0.44)
+                .min_widths(240.0, 270.0),
+            |ui, pane| {
             if pane == 0 {
                 // Left Pane: Directory Browser
                 let needle = session.dir_filter.to_ascii_lowercase();
@@ -106,6 +104,11 @@ pub fn render_files(
                         );
                     },
                     |ui| {
+                        let dir_h = if wide {
+                            (ui.available_height() - 4.0).max(140.0)
+                        } else {
+                            narrow_dir_h
+                        };
                         ScrollArea::vertical()
                             .id_salt("files_dir_scroll")
                             .max_height(dir_h)
@@ -207,9 +210,10 @@ pub fn render_files(
                     |ui| {
                         ui.horizontal_wrapped(|ui| {
                             let path_lbl = ui.label("Path:");
+                            let path_w = (ui.available_width() - 24.0).clamp(120.0, 220.0);
                             ui.add(
                                 egui::TextEdit::singleline(&mut session.file_path_input)
-                                    .desired_width(210.0),
+                                    .desired_width(path_w),
                             )
                             .labelled_by(path_lbl.id);
                             if ui.button("Read").clicked() {
@@ -237,6 +241,12 @@ pub fn render_files(
                         });
 
                         ui.add_space(6.0);
+                        let ed_h = if wide {
+                            (ui.available_height() - 4.0).max(140.0)
+                        } else {
+                            narrow_ed_h
+                        };
+                        let desired_rows = ((ed_h - 12.0) / 16.0).floor().clamp(8.0, 48.0) as usize;
                         ScrollArea::vertical()
                             .id_salt("files_editor_scroll")
                             .max_height(ed_h)
@@ -246,7 +256,7 @@ pub fn render_files(
                                         egui::TextEdit::multiline(&mut session.file_content)
                                             .code_editor()
                                             .desired_width(f32::INFINITY)
-                                            .desired_rows(22),
+                                            .desired_rows(desired_rows),
                                     )
                                     .labelled_by(files_hdr.id);
                                 if resp.changed() {

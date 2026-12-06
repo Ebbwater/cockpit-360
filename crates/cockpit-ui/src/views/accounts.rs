@@ -3,8 +3,8 @@ use egui::{Frame, Grid, Margin, RichText, ScrollArea, Stroke, Ui};
 use crate::model::{ConfirmAction, HostSessionState, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    badge_chip, cockpit_card, danger_button, kv_row, page_header, primary_button,
-    responsive_pair, status_pill, wide_or_vscroll,
+    SplitConfig, badge_chip, cockpit_card, danger_button, kv_row, page_header, primary_button,
+    responsive_split, status_pill, wide_or_vscroll,
 };
 
 pub fn render_accounts(
@@ -44,15 +44,17 @@ pub fn render_accounts(
 
     let avail = ui.available_size();
     let wide = avail.x >= 720.0;
-    let list_h = if wide {
-        (avail.y - 60.0).max(130.0)
-    } else {
-        (avail.y * 0.38).clamp(140.0, 260.0)
-    };
-    let detail_h = (avail.y - 20.0).max(130.0);
+    let narrow_list_h = (avail.y * 0.38).clamp(140.0, 260.0);
+    let detail_h = (avail.y - 4.0).max(130.0);
 
     wide_or_vscroll(ui, wide, "accounts_narrow_outer", |ui| {
-        responsive_pair(ui, 720.0, |ui, pane| {
+        responsive_split(
+            ui,
+            SplitConfig::new("accounts_split")
+                .breakpoint(720.0)
+                .default_fraction(0.42)
+                .min_widths(230.0, 270.0),
+            |ui, pane| {
             if pane == 0 {
                 cockpit_card(
                     ui,
@@ -60,6 +62,11 @@ pub fn render_accounts(
                     &format!("Users ({})", session.accounts.len()),
                     |_| {},
                     |ui| {
+                        let list_h = if wide {
+                            (ui.available_height() - 4.0).max(130.0)
+                        } else {
+                            narrow_list_h
+                        };
                         ScrollArea::vertical()
                             .id_salt("accounts_list_scroll")
                             .max_height(list_h)
@@ -273,32 +280,39 @@ pub fn render_accounts(
                                     .corner_radius(5.0)
                                     .inner_margin(Margin::symmetric(8, 6))
                                     .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            let preview = if key.len() > 68 {
-                                                format!(
-                                                    "{}...{}",
-                                                    &key[..36],
-                                                    &key[key.len().saturating_sub(24)..]
+                                        let preview = if key.len() > 68 {
+                                            format!(
+                                                "{}...{}",
+                                                &key[..36],
+                                                &key[key.len().saturating_sub(24)..]
+                                            )
+                                        } else {
+                                            key.clone()
+                                        };
+                                        egui::Sides::new().shrink_left().truncate().show(
+                                            ui,
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(preview)
+                                                            .monospace()
+                                                            .size(11.5),
+                                                    )
+                                                    .truncate(),
                                                 )
-                                            } else {
-                                                key.clone()
-                                            };
-                                            ui.monospace(RichText::new(preview).size(11.5))
                                                 .on_hover_text(key);
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui.small_button("Remove").clicked() {
-                                                        cmds.push(UiCommand::RemoveUserSshKey {
-                                                            session_id: session.id,
-                                                            username: acc.username.clone(),
-                                                            home: acc.home.clone(),
-                                                            key_index: kidx,
-                                                        });
-                                                    }
-                                                },
-                                            );
-                                        });
+                                            },
+                                            |ui| {
+                                                if ui.small_button("Remove").clicked() {
+                                                    cmds.push(UiCommand::RemoveUserSshKey {
+                                                        session_id: session.id,
+                                                        username: acc.username.clone(),
+                                                        home: acc.home.clone(),
+                                                        key_index: kidx,
+                                                    });
+                                                }
+                                            },
+                                        );
                                     });
                                 ui.add_space(4.0);
                             }
@@ -348,6 +362,10 @@ fn render_account_modals(
     session: &mut HostSessionState,
     cmds: &mut Vec<UiCommand>,
 ) {
+    let vp = ctx.viewport_rect();
+    let max_modal_w = 460.0f32.min((vp.width() - 28.0).max(260.0));
+    let max_modal_h = (vp.height() - 36.0).max(200.0);
+
     if session.show_create_user_dialog {
         let mut open = true;
         let mut create = false;
@@ -355,6 +373,8 @@ fn render_account_modals(
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .max_size([max_modal_w, max_modal_h])
+            .constrain_to(vp.shrink(8.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 Grid::new("create_user_grid")
@@ -413,6 +433,8 @@ fn render_account_modals(
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .max_size([max_modal_w, max_modal_h])
+            .constrain_to(vp.shrink(8.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {

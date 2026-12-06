@@ -52,23 +52,34 @@ pub fn render_updates(
             .corner_radius(6.0)
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let pkgs = if session.overview.reboot_packages.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", session.overview.reboot_packages.join(", "))
-                    };
-                    ui.label(
-                        RichText::new(format!("System reboot required to apply updates{pkgs}"))
-                            .strong()
-                            .color(palette.warning),
+                egui::Sides::new()
+                    .shrink_left()
+                    .wrap_mode(egui::TextWrapMode::Wrap)
+                    .show(
+                        ui,
+                        |ui| {
+                            let pkgs = if session.overview.reboot_packages.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" ({})", session.overview.reboot_packages.join(", "))
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "System reboot required to apply updates{pkgs}"
+                                    ))
+                                    .strong()
+                                    .color(palette.warning),
+                                )
+                                .wrap(),
+                            );
+                        },
+                        |ui| {
+                            if ui.small_button("Reboot Now").clicked() {
+                                session.pending_confirm = Some(ConfirmAction::Reboot);
+                            }
+                        },
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Reboot Now").clicked() {
-                            session.pending_confirm = Some(ConfirmAction::Reboot);
-                        }
-                    });
-                });
             });
         ui.add_space(8.0);
     }
@@ -77,7 +88,7 @@ pub fn render_updates(
         ui.colored_label(palette.danger, err);
     }
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if total == 0 {
             status_pill(ui, palette, "System is up to date", StatusTone::Success);
         } else {

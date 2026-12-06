@@ -3,8 +3,8 @@ use egui::{Grid, RichText, ScrollArea, Ui};
 use crate::model::{HostSessionState, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    ChartSeries, badge_chip, cockpit_card, format_bytes, format_rate, hscroll_table, page_header,
-    responsive_pair, segmented_bar, time_series_chart,
+    ChartSeries, SplitConfig, badge_chip, cockpit_card, format_bytes, format_rate, hscroll_table,
+    page_header, responsive_split, segmented_bar, time_series_chart,
 };
 
 pub fn render_metrics(
@@ -45,7 +45,14 @@ pub fn render_metrics(
         .show(ui, |ui| {
             let ov = &session.overview;
 
-            responsive_pair(ui, 720.0, |ui, pane| {
+            responsive_split(
+                ui,
+                SplitConfig::new("metrics_row1")
+                    .breakpoint(720.0)
+                    .default_fraction(0.5)
+                    .min_widths(260.0, 260.0)
+                    .match_heights(true),
+                |ui, pane| {
                 if pane == 0 {
                 // CPU Multi-series chart
                 cockpit_card(
@@ -200,7 +207,14 @@ pub fn render_metrics(
 
             ui.add_space(12.0);
 
-            responsive_pair(ui, 720.0, |ui, pane| {
+            responsive_split(
+                ui,
+                SplitConfig::new("metrics_row2")
+                    .breakpoint(720.0)
+                    .default_fraction(0.5)
+                    .min_widths(260.0, 260.0)
+                    .match_heights(true),
+                |ui, pane| {
                 if pane == 0 {
                 // Disk I/O chart
                 cockpit_card(
@@ -239,7 +253,7 @@ pub fn render_metrics(
                             ],
                         );
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             legend_item(ui, palette.chart_rx, "Read/s");
                             legend_item(ui, palette.chart_tx, "Write/s");
                         });

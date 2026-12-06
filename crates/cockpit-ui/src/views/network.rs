@@ -3,8 +3,8 @@ use egui::{Grid, RichText, ScrollArea, Ui};
 use crate::model::{HostSessionState, NetworkSubTab, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    ChartSeries, badge_chip, cockpit_card, format_bytes, format_rate, hscroll_table, kv_row,
-    page_header, primary_button, responsive_pair, status_pill, time_series_chart,
+    ChartSeries, SplitConfig, badge_chip, cockpit_card, format_bytes, format_rate, hscroll_table,
+    kv_row, page_header, primary_button, responsive_split, status_pill, time_series_chart,
 };
 
 pub fn render_network(
@@ -36,7 +36,14 @@ pub fn render_network(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             // Dual RX / TX real-time charts matching real Cockpit Networking
-            responsive_pair(ui, 680.0, |ui, pane| {
+            responsive_split(
+                ui,
+                SplitConfig::new("network_charts_split")
+                    .breakpoint(680.0)
+                    .default_fraction(0.5)
+                    .min_widths(220.0, 220.0)
+                    .match_heights(true),
+                |ui, pane| {
                 if pane == 0 {
                 let rx_vals: Vec<f32> = session.overview.net_rx_history.iter().copied().collect();
 
@@ -130,7 +137,13 @@ pub fn render_network(
 
             match session.network_subtab {
                 NetworkSubTab::Interfaces => {
-                    responsive_pair(ui, 740.0, |ui, pane| {
+                    responsive_split(
+                        ui,
+                        SplitConfig::new("network_ifaces_split")
+                            .breakpoint(740.0)
+                            .default_fraction(0.52)
+                            .min_widths(250.0, 250.0),
+                        |ui, pane| {
                         if pane == 0 {
                         cockpit_card(
                             ui,
@@ -193,7 +206,7 @@ pub fn render_network(
                                     return;
                                 };
                                 let is_up = iface.operstate.eq_ignore_ascii_case("UP");
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.strong(&iface.name);
                                     badge_chip(ui, palette, &iface.kind, StatusTone::Info);
                                     if iface.name != "lo" {
@@ -264,7 +277,13 @@ pub fn render_network(
                     });
                 }
                 NetworkSubTab::RoutesAndPorts => {
-                    responsive_pair(ui, 740.0, |ui, pane| {
+                    responsive_split(
+                        ui,
+                        SplitConfig::new("network_routes_split")
+                            .breakpoint(740.0)
+                            .default_fraction(0.5)
+                            .min_widths(250.0, 250.0),
+                        |ui, pane| {
                         if pane == 0 {
                         cockpit_card(
                             ui,

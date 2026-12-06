@@ -3,8 +3,8 @@ use egui::{Color32, Frame, Grid, Margin, RichText, ScrollArea, Stroke, Ui};
 use crate::model::{HostSessionState, JournalTimeRange, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    badge_chip, card_frame, cockpit_card, kv_row, page_header, primary_button, priority_name,
-    priority_short, responsive_pair, status_pill, wide_or_vscroll,
+    SplitConfig, badge_chip, card_frame, cockpit_card, kv_row, page_header, primary_button,
+    priority_name, priority_short, responsive_split, status_pill, wide_or_vscroll,
 };
 
 pub struct LogsNavAction {
@@ -141,24 +141,31 @@ pub fn render_journal(
 
     let avail = ui.available_size();
     let wide = avail.x >= 740.0;
-    let list_h = if has_selection && !wide {
+    let narrow_list_h = if has_selection && !wide {
         (avail.y * 0.42).clamp(150.0, 280.0)
     } else {
-        (avail.y - 24.0).max(130.0)
+        (avail.y - 34.0).max(130.0)
     };
 
     if has_selection {
         wide_or_vscroll(ui, wide, "journal_narrow_outer", |ui| {
-            responsive_pair(ui, 740.0, |ui, pane| {
-                if pane == 0 {
-                    render_journal_list(ui, palette, session, visible_len, list_h);
-                } else {
-                    render_journal_inspector(ui, palette, session, cmds, &mut nav, wide, avail.y);
-                }
-            });
+            responsive_split(
+                ui,
+                SplitConfig::new("logs_split")
+                    .breakpoint(740.0)
+                    .default_fraction(0.54)
+                    .min_widths(250.0, 250.0),
+                |ui, pane| {
+                    if pane == 0 {
+                        render_journal_list(ui, palette, session, visible_len, wide, narrow_list_h);
+                    } else {
+                        render_journal_inspector(ui, palette, session, cmds, &mut nav, wide, avail.y);
+                    }
+                },
+            );
         });
     } else {
-        render_journal_list(ui, palette, session, visible_len, list_h);
+        render_journal_list(ui, palette, session, visible_len, true, narrow_list_h);
     }
 
     nav
@@ -169,10 +176,18 @@ fn render_journal_list(
     palette: &CockpitPalette,
     session: &mut HostSessionState,
     visible_len: usize,
-    max_h: f32,
+    wide: bool,
+    fallback_h: f32,
 ) {
     card_frame(palette).show(ui, |ui| {
-        ScrollArea::vertical()
+        ui.set_min_width(ui.available_width());
+        ui.set_max_width(ui.available_width());
+        let max_h = if wide {
+            (ui.available_height() - 4.0).max(130.0)
+        } else {
+            fallback_h
+        };
+        ScrollArea::both()
             .id_salt("journal_scroll")
             .auto_shrink([false, false])
             .max_height(max_h)
@@ -326,7 +341,9 @@ fn render_journal_inspector(
                 .inner_margin(8.0)
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.monospace(&entry.message);
+                    ui.add(
+                        egui::Label::new(RichText::new(&entry.message).monospace()).wrap(),
+                    );
                 });
 
             ui.add_space(8.0);

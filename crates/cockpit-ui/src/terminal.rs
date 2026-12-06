@@ -225,7 +225,19 @@ impl TerminalEmulator {
         let char_w = ui.fonts_mut(|f| f.glyph_width(&font, 'M')).max(7.5);
         let row_h = ui.fonts_mut(|f| f.row_height(&font)).max(16.0);
 
-        let avail = ui.available_size();
+        let raw_avail = ui.available_size();
+        let avail = Vec2::new(
+            if raw_avail.x.is_finite() {
+                raw_avail.x
+            } else {
+                (self.cols as f32 * char_w + 12.0).clamp(320.0, 960.0)
+            },
+            if raw_avail.y.is_finite() {
+                raw_avail.y
+            } else {
+                (self.rows as f32 * row_h + 12.0).clamp(200.0, 480.0)
+            },
+        );
         let target_cols = (((avail.x - 12.0).max(char_w * 12.0)) / char_w).floor() as u16;
         let target_rows = (((avail.y - 12.0).max(row_h * 4.0)) / row_h).floor() as u16;
         let resized = if self.resize_if_needed(target_cols.min(300), target_rows.min(120)) {

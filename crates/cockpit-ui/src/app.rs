@@ -23,8 +23,8 @@ use crate::updater::{
 };
 use crate::views;
 use crate::widgets::{
-    badge_chip, card_frame, danger_button, draw_driftmark_logo, draw_nav_icon, draw_status_dot,
-    paint_hairline, primary_button, responsive_pair,
+    SplitConfig, badge_chip, card_frame, danger_button, draw_driftmark_logo, draw_nav_icon,
+    draw_status_dot, paint_hairline, primary_button, responsive_split,
 };
 
 const MAX_METRIC_SAMPLES: usize = 120;
@@ -1103,7 +1103,7 @@ impl CockpitApp {
                         }
                     };
 
-                    if ui.available_width() >= 340.0 {
+                    if ui.available_width() >= 420.0 {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), show_controls);
                     } else {
                         show_controls(ui);
@@ -1120,20 +1120,30 @@ impl CockpitApp {
         let vp = ctx.viewport_rect();
         let max_w = (vp.width() - 28.0).max(300.0);
         let max_h = (vp.height() - 36.0).max(260.0);
+        let def_w = 760.0f32.min(max_w);
+        let def_h = 500.0f32.min(max_h);
 
         egui::Window::new("Connect to Linux Cockpit Host")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([760.0f32.min(max_w), 500.0f32.min(max_h)])
-            .max_width(max_w)
-            .max_height(max_h)
+            .default_size([def_w, def_h])
+            .default_pos(vp.center() - Vec2::new(def_w * 0.5, def_h * 0.5))
+            .min_size([640.0f32.min(max_w), 420.0f32.min(max_h)])
+            .max_size([max_w, max_h])
+            .constrain_to(vp.shrink(8.0))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("connect_modal_outer")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        responsive_pair(ui, 600.0, |ui, pane| {
+                        responsive_split(
+                            ui,
+                            SplitConfig::new("connect_modal_split")
+                                .breakpoint(580.0)
+                                .default_fraction(0.48)
+                                .min_widths(230.0, 230.0),
+                            |ui, pane| {
                             if pane == 0 {
                                 ui.heading("New Connection");
                                 ui.add_space(6.0);
@@ -1158,6 +1168,7 @@ impl CockpitApp {
                                 paint_hairline(ui, self.palette.border);
                                 ui.add_space(6.0);
 
+                                let field_w = (ui.available_width() - 108.0).clamp(120.0, 260.0);
                                 egui::Grid::new("connect_form_grid")
                                     .num_columns(2)
                                     .spacing([10.0, 8.0])
@@ -1165,6 +1176,7 @@ impl CockpitApp {
                                         let lbl = ui.label("Label:");
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.draft_name)
+                                                .desired_width(field_w)
                                                 .hint_text("Optional profile name"),
                                         )
                                         .labelled_by(lbl.id);
@@ -1177,6 +1189,7 @@ impl CockpitApp {
                                                     egui::TextEdit::singleline(
                                                         &mut self.draft_ssh_target,
                                                     )
+                                                    .desired_width(field_w)
                                                     .hint_text("user@host or ~/.ssh/config alias"),
                                                 )
                                                 .labelled_by(target_lbl.id);
@@ -1187,6 +1200,7 @@ impl CockpitApp {
                                                     egui::TextEdit::singleline(
                                                         &mut self.draft_ssh_port,
                                                     )
+                                                    .desired_width(field_w)
                                                     .hint_text("22"),
                                                 )
                                                 .labelled_by(port_lbl.id);
@@ -1197,6 +1211,7 @@ impl CockpitApp {
                                                     egui::TextEdit::singleline(
                                                         &mut self.draft_ssh_key,
                                                     )
+                                                    .desired_width(field_w)
                                                     .hint_text("~/.ssh/id_ed25519"),
                                                 )
                                                 .labelled_by(key_lbl.id);
@@ -1208,14 +1223,20 @@ impl CockpitApp {
                                                     egui::TextEdit::singleline(
                                                         &mut self.draft_ws_url,
                                                     )
+                                                    .desired_width(field_w)
                                                     .hint_text("wss://host:9090 or ws://..."),
                                                 )
                                                 .labelled_by(url_lbl.id);
                                                 ui.end_row();
 
                                                 let user_lbl = ui.label("Username:");
-                                                ui.text_edit_singleline(&mut self.draft_ws_user)
-                                                    .labelled_by(user_lbl.id);
+                                                ui.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut self.draft_ws_user,
+                                                    )
+                                                    .desired_width(field_w),
+                                                )
+                                                .labelled_by(user_lbl.id);
                                                 ui.end_row();
 
                                                 let pass_lbl = ui.label("Password:");
@@ -1224,6 +1245,7 @@ impl CockpitApp {
                                                         &mut self.draft_ws_pass,
                                                     )
                                                     .password(true)
+                                                    .desired_width(field_w)
                                                     .hint_text("required for Basic / login"),
                                                 )
                                                 .labelled_by(pass_lbl.id);
@@ -1525,18 +1547,30 @@ impl CockpitApp {
         let mut submitted: Option<String> = None;
         let mut cancelled = false;
 
+        let vp = ctx.viewport_rect();
+        let max_modal_w = (vp.width() - 32.0).max(260.0);
+        let max_modal_h = (vp.height() - 40.0).max(200.0);
+        let input_w = 280.0f32.min((max_modal_w - 40.0).max(180.0));
+
         egui::Window::new("Authentication Required")
             .collapsible(false)
             .resizable(false)
+            .max_size([max_modal_w, max_modal_h])
+            .constrain_to(vp.shrink(8.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 match &modal {
                     PendingAuthModal::Superuser(prompt) => {
                         if !prompt.message.is_empty() {
-                            ui.label(&prompt.message);
+                            ui.add(egui::Label::new(&prompt.message).wrap());
                         }
                         if !prompt.error.is_empty() {
-                            ui.colored_label(palette.danger, &prompt.error);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&prompt.error).color(palette.danger),
+                                )
+                                .wrap(),
+                            );
                         }
                         let label = if prompt.prompt.is_empty() {
                             "Password:"
@@ -1548,7 +1582,7 @@ impl CockpitApp {
                             .add(
                                 egui::TextEdit::singleline(&mut session.auth_input)
                                     .password(!prompt.echo)
-                                    .desired_width(280.0),
+                                    .desired_width(input_w),
                             )
                             .labelled_by(lbl.id);
                         resp.request_focus();
@@ -1558,14 +1592,14 @@ impl CockpitApp {
                     }
                     PendingAuthModal::Authorize(ch) => {
                         if let Some(msg) = &ch.message {
-                            ui.label(msg);
+                            ui.add(egui::Label::new(msg).wrap());
                         }
                         let lbl = ui.label(ch.prompt.as_deref().unwrap_or("Credential:"));
                         let resp = ui
                             .add(
                                 egui::TextEdit::singleline(&mut session.auth_input)
                                     .password(!ch.echo)
-                                    .desired_width(280.0),
+                                    .desired_width(input_w),
                             )
                             .labelled_by(lbl.id);
                         resp.request_focus();
@@ -1663,12 +1697,18 @@ impl CockpitApp {
         let mut confirmed = false;
         let mut cancelled = false;
 
+        let vp = ctx.viewport_rect();
+        let max_modal_w = 460.0f32.min((vp.width() - 32.0).max(260.0));
+        let max_modal_h = (vp.height() - 40.0).max(180.0);
+
         egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
+            .max_size([max_modal_w, max_modal_h])
+            .constrain_to(vp.shrink(8.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(body);
+                ui.add(egui::Label::new(body).wrap());
                 if let ConfirmAction::KillProcess { pid, sig, .. } = &confirm {
                     ui.small(format!("Target PID: {pid} (signal SIG{sig})"));
                 }
@@ -1744,14 +1784,15 @@ impl CockpitApp {
 
         let vp = ctx.viewport_rect();
         let pal_w = 480.0f32.min((vp.width() - 32.0).max(280.0));
+        let pal_max_h = (vp.height() - 80.0).max(200.0);
         egui::Window::new("Quick Jump (Ctrl+K)")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(pal_w)
-            .max_width(pal_w)
-            .max_height((vp.height() - 100.0).max(200.0))
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 56.0])
+            .max_size([pal_w, pal_max_h])
+            .constrain_to(vp.shrink(8.0))
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 48.0f32.min((vp.height() * 0.1).max(16.0))])
             .show(ctx, |ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.command_query)
@@ -1938,6 +1979,8 @@ impl CockpitApp {
         let mut jump_plugin: Option<String> = None;
 
         let vp_w = ui.ctx().viewport_rect().width();
+        let max_sidebar_w = (vp_w * 0.36).clamp(148.0, 320.0);
+        let default_sidebar_w = (if vp_w < 900.0 { 164.0f32 } else { 200.0f32 }).min(max_sidebar_w);
         let sidebar_frame = Frame::new()
             .fill(self.palette.sidebar_bg)
             .stroke(Stroke::new(1.0, self.palette.border))
@@ -1947,9 +1990,10 @@ impl CockpitApp {
             egui::Panel::left("nav_rail")
                 .frame(sidebar_frame)
                 .resizable(true)
-                .size_range(148.0..=300.0)
-                .default_size(if vp_w < 900.0 { 168.0 } else { 200.0 })
+                .size_range(148.0..=max_sidebar_w)
+                .default_size(default_sidebar_w)
                 .show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                 let Some(s) = self.sessions.iter().find(|s| s.id == session_id) else {
                     return;
                 };
@@ -2438,8 +2482,8 @@ impl CockpitApp {
             .collapsible(false)
             .resizable(false)
             .default_width(w)
-            .max_width(w)
-            .max_height(max_h)
+            .max_size([w, max_h])
+            .constrain_to(vp.shrink(8.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -2632,7 +2676,7 @@ fn nav_rail_item(
         .inner_margin(Margin::symmetric(8, 5))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+            let render_left = |ui: &mut Ui| {
                 if active {
                     let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 16.0), egui::Sense::hover());
                     ui.painter().rect_filled(bar, 1.0, palette.accent);
@@ -2640,15 +2684,23 @@ fn nav_rail_item(
                 draw_nav_icon(ui, icon, icon_color);
                 let rt = RichText::new(label).size(13.0).color(text_color);
                 let rt = if active { rt.strong() } else { rt };
-                let inner_resp = ui.selectable_label(active, rt);
-                if let Some((n, tone)) = badge {
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        badge_chip(ui, palette, &n.to_string(), tone);
-                    });
-                }
+                ui.add(egui::Button::selectable(active, rt).truncate())
+            };
+            if let Some((n, tone)) = badge {
+                let (inner_resp, _) = egui::Sides::new()
+                    .shrink_left()
+                    .truncate()
+                    .show(
+                        ui,
+                        |ui| render_left(ui),
+                        |ui| {
+                            badge_chip(ui, palette, &n.to_string(), tone);
+                        },
+                    );
                 inner_resp
-            })
-            .inner
+            } else {
+                ui.horizontal(|ui| render_left(ui)).inner
+            }
         });
     resp.inner
 }

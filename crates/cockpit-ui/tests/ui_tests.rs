@@ -289,3 +289,162 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
         client.shutdown().await;
     });
 }
+
+#[test]
+fn connect_modal_resizes_and_repositions_dynamically_with_viewport() {
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1200.0, 800.0))
+        .build_eframe(|_| CockpitApp::new_without_restore(None));
+
+    harness.run_steps(3);
+
+    let new_conn = harness.get_by_label("New Connection").rect();
+    let saved = harness.get_by_label("Saved Profiles").rect();
+    assert!(
+        new_conn.max.x < saved.min.x,
+        "expected wide modal panes side-by-side: new_conn={new_conn:?}, saved={saved:?}"
+    );
+    assert!(saved.max.x <= 1200.0, "saved pane overflowed viewport: {saved:?}");
+
+    // Drag the splitter handle to the right to widen the left pane.
+    let splitter_x = saved.min.x - 5.0;
+    let splitter_y = saved.center().y + 40.0;
+    let start_pos = egui::Pos2::new(splitter_x, splitter_y);
+    let end_pos = egui::Pos2::new(splitter_x + 70.0, splitter_y);
+
+    harness.hover_at(start_pos);
+    harness.run_steps(1);
+    harness.drag_at(start_pos);
+    harness.run_steps(1);
+    harness.hover_at(end_pos);
+    harness.run_steps(1);
+    harness.drop_at(end_pos);
+    harness.run_steps(2);
+
+    let saved_after_drag = harness.get_by_label("Saved Profiles").rect();
+    assert!(
+        saved_after_drag.min.x > saved.min.x + 20.0,
+        "expected right pane to shift right after dragging splitter: before={saved:?}, after={saved_after_drag:?}"
+    );
+
+    // Resize the window narrow and verify modules dynamically stack and stay clamped in viewport.
+    harness.set_size(egui::Vec2::new(520.0, 440.0));
+    harness.run_steps(3);
+
+    let new_conn_narrow = harness.get_by_label("New Connection").rect();
+    let saved_narrow = harness.get_by_label("Saved Profiles").rect();
+    assert!(
+        new_conn_narrow.max.y < saved_narrow.min.y,
+        "expected narrow modal panes to stack vertically: new_conn={new_conn_narrow:?}, saved={saved_narrow:?}"
+    );
+    assert!(
+        new_conn_narrow.max.x <= 520.0 && saved_narrow.max.x <= 520.0,
+        "expected narrow panes clamped within 520px viewport: new_conn={new_conn_narrow:?}, saved={saved_narrow:?}"
+    );
+
+    // Expand window back out and verify panes dynamically return side-by-side.
+    harness.set_size(egui::Vec2::new(1200.0, 800.0));
+    harness.run_steps(3);
+
+    let new_conn_wide_again = harness.get_by_label("New Connection").rect();
+    let saved_wide_again = harness.get_by_label("Saved Profiles").rect();
+    assert!(
+        new_conn_wide_again.max.x < saved_wide_again.min.x,
+        "expected panes to return side-by-side after expanding viewport: new_conn={new_conn_wide_again:?}, saved={saved_wide_again:?}"
+    );
+}
+
+#[test]
+fn responsive_split_module_views_adapt_on_resize() {
+    if std::process::Command::new("cockpit-bridge")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_err()
+    {
+        return;
+    }
+
+    let target = parse_target_uri("local://?view=overview").unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1280.0, 820.0))
+        .build_eframe(move |_| CockpitApp::new_without_restore(Some(target)));
+
+    let start = Instant::now();
+    let mut loaded = false;
+    while start.elapsed() < Duration::from_secs(12) {
+        harness.run_steps(1);
+        if harness.query_by_label("Health").is_some()
+            && harness.query_by_label("Usage").is_some()
+        {
+            loaded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(loaded, "expected Overview modules to render");
+    harness.run_steps(2);
+
+    let health = harness.get_by_label("Health").rect();
+    let usage = harness.get_by_label("Usage").rect();
+    assert!(
+        health.max.x < usage.min.x,
+        "expected Health and Usage side-by-side on 1280px window: health={health:?}, usage={usage:?}"
+    );
+    assert!(
+        (health.min.y - usage.min.y).abs() < 4.0,
+        "expected Health and Usage aligned horizontally: health={health:?}, usage={usage:?}"
+    );
+
+    // Shrink window down to compact width with sidebar still open -> modules must stack cleanly
+    harness.set_size(egui::Vec2::new(560.0, 500.0));
+    harness.run_steps(3);
+
+    let health_narrow = harness.get_by_label("Health").rect();
+    let usage_narrow = harness.get_by_label("Usage").rect();
+    assert!(
+        health_narrow.max.y < usage_narrow.min.y,
+        "expected Health to stack above Usage on 560px window: health={health_narrow:?}, usage={usage_narrow:?}"
+    );
+    assert!(
+        health_narrow.max.x <= 560.0 && usage_narrow.max.x <= 560.0,
+        "expected stacked modules to stay within 560px viewport: health={health_narrow:?}, usage={usage_narrow:?}"
+    );
+
+    // Switch to Files view on wide window, then shrink narrow and expand back out
+    harness.set_size(egui::Vec2::new(1280.0, 820.0));
+    harness.run_steps(2);
+    harness.get_by_label("Files").click();
+    harness.run_steps(3);
+    let editor_wide_initial = harness.get_by_label("File Editor").rect();
+    assert!(
+        editor_wide_initial.min.x > 400.0 && editor_wide_initial.max.x <= 1280.0,
+        "expected File Editor positioned in right split pane when wide: {editor_wide_initial:?}"
+    );
+
+    harness.set_size(egui::Vec2::new(560.0, 500.0));
+    harness.run_steps(3);
+    let dir_narrow = harness
+        .query_all_by_label_contains("Directory:")
+        .next()
+        .expect("Directory pane visible")
+        .rect();
+    let editor_narrow = harness.get_by_label("File Editor").rect();
+    assert!(
+        dir_narrow.max.y < editor_narrow.min.y,
+        "expected Directory Browser stacked above File Editor on 560px window: dir={dir_narrow:?}, editor={editor_narrow:?}"
+    );
+    assert!(
+        editor_narrow.max.x <= 560.0,
+        "expected File Editor within 560px viewport: {editor_narrow:?}"
+    );
+
+    harness.set_size(egui::Vec2::new(1280.0, 820.0));
+    harness.run_steps(3);
+    let editor_wide = harness.get_by_label("File Editor").rect();
+    assert!(
+        editor_wide.min.x > 400.0 && editor_wide.max.x <= 1280.0,
+        "expected File Editor positioned in right split pane when expanded: {editor_wide:?}"
+    );
+}

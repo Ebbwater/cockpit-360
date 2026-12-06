@@ -5,8 +5,8 @@ use crate::model::{
 };
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    ChartSeries, badge_chip, cockpit_card, danger_button, format_bytes, format_rate,
-    format_uptime, hscroll_table, kv_row, page_header, primary_button, responsive_pair,
+    ChartSeries, SplitConfig, badge_chip, cockpit_card, danger_button, format_bytes, format_rate,
+    format_uptime, hscroll_table, kv_row, page_header, primary_button, responsive_split,
     segmented_bar, status_pill, time_series_chart,
 };
 
@@ -92,7 +92,14 @@ pub fn render_overview(
             let sec_updates = session.updates.updates.iter().filter(|u| u.is_security).count();
 
             // Row 1: Health & Usage
-            responsive_pair(ui, 720.0, |ui, pane| {
+            responsive_split(
+                ui,
+                SplitConfig::new("overview_row1")
+                    .breakpoint(720.0)
+                    .default_fraction(0.5)
+                    .min_widths(260.0, 260.0)
+                    .match_heights(true),
+                |ui, pane| {
                 if pane == 0 {
                     // Card 1: Health
                     let state_str = if session.overview.system_state.is_empty() {
@@ -114,7 +121,7 @@ pub fn render_overview(
                             status_pill(ui, palette, state_str, health_tone);
                         },
                     |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if failed_count == 0 {
                                 status_pill(ui, palette, "0 failed services", StatusTone::Success);
                             } else if ui
@@ -308,7 +315,14 @@ pub fn render_overview(
             ui.add_space(12.0);
 
             // Row 2: System Information & Configuration
-            responsive_pair(ui, 720.0, |ui, pane| {
+            responsive_split(
+                ui,
+                SplitConfig::new("overview_row2")
+                    .breakpoint(720.0)
+                    .default_fraction(0.5)
+                    .min_widths(260.0, 260.0)
+                    .match_heights(true),
+                |ui, pane| {
                 if pane == 0 {
                 cockpit_card(
                     ui,
@@ -408,6 +422,7 @@ pub fn render_overview(
                     },
                     |ui| {
                         let ov = &session.overview;
+                        hscroll_table(ui, "overview_cfg_hscroll", |ui| {
                         Grid::new("overview_cfg_grid")
                             .num_columns(3)
                             .spacing([12.0, 8.0])
@@ -424,7 +439,7 @@ pub fn render_overview(
                                 } else {
                                     "-".to_owned()
                                 };
-                                ui.strong(&shown_host);
+                                ui.add(egui::Label::new(RichText::new(&shown_host).strong()).wrap());
                                 if ui.small_button("Edit").clicked() {
                                     session.edit_static_hostname = if ov.static_hostname.is_empty() {
                                         ov.hostname.clone()
@@ -501,10 +516,17 @@ pub fn render_overview(
                                         .size(12.5)
                                         .color(palette.text_secondary),
                                 );
-                                ui.monospace(session.profile.display_endpoint());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(session.profile.display_endpoint())
+                                            .monospace(),
+                                    )
+                                    .wrap(),
+                                );
                                 ui.label("");
                                 ui.end_row();
                             });
+                        });
                     },
                 );
                 }
@@ -536,7 +558,14 @@ fn render_hardware_subview(
         .id_salt("hwinfo_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            responsive_pair(ui, 720.0, |ui, pane| {
+            responsive_split(
+                ui,
+                SplitConfig::new("overview_hw_top")
+                    .breakpoint(720.0)
+                    .default_fraction(0.5)
+                    .min_widths(260.0, 260.0)
+                    .match_heights(true),
+                |ui, pane| {
                 if pane == 0 {
                     cockpit_card(
                         ui,
@@ -648,6 +677,10 @@ fn render_hostname_timezone_modals(
     session: &mut HostSessionState,
     cmds: &mut Vec<UiCommand>,
 ) {
+    let vp = ctx.viewport_rect();
+    let max_modal_w = (vp.width() - 28.0).max(260.0);
+    let max_modal_h = (vp.height() - 36.0).max(200.0);
+
     if session.show_hostname_dialog {
         let mut open = true;
         let mut save = false;
@@ -655,6 +688,8 @@ fn render_hostname_timezone_modals(
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .max_size([460.0f32.min(max_modal_w), max_modal_h])
+            .constrain_to(vp.shrink(8.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 Grid::new("edit_host_grid")
@@ -698,6 +733,8 @@ fn render_hostname_timezone_modals(
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .max_size([460.0f32.min(max_modal_w), max_modal_h])
+            .constrain_to(vp.shrink(8.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {

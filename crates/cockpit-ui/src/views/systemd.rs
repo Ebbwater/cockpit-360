@@ -5,8 +5,8 @@ use crate::model::{
 };
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    badge_chip, card_frame, cockpit_card, danger_button, format_bytes, kv_row, page_header,
-    primary_button, responsive_pair, status_pill, wide_or_vscroll,
+    SplitConfig, badge_chip, card_frame, cockpit_card, danger_button, format_bytes, kv_row,
+    page_header, primary_button, responsive_split, status_pill, wide_or_vscroll,
 };
 
 pub struct SystemdNavAction {
@@ -59,7 +59,7 @@ pub fn render_systemd(
             .corner_radius(6.0)
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!("{failed_count} unit(s) have failed"))
                             .strong()
@@ -167,28 +167,36 @@ pub fn render_systemd(
 
     let avail = ui.available_size();
     let wide = avail.x >= 720.0;
-    let list_h = if wide {
-        (avail.y - 52.0).max(120.0)
-    } else {
-        (avail.y * 0.40).clamp(150.0, 280.0)
-    };
+    let narrow_list_h = (avail.y * 0.38).clamp(150.0, 280.0);
     let detail_h = if wide {
-        (avail.y - 16.0).max(120.0)
+        (avail.y - 4.0).max(140.0)
     } else {
         (avail.y * 0.52).max(180.0)
     };
     let mut jump_to_related: Option<String> = None;
 
     wide_or_vscroll(ui, wide, "systemd_narrow_outer", |ui| {
-        responsive_pair(ui, 720.0, |ui, pane| {
+        responsive_split(
+            ui,
+            SplitConfig::new("systemd_split")
+                .breakpoint(720.0)
+                .default_fraction(0.44)
+                .min_widths(240.0, 280.0),
+            |ui, pane| {
             if pane == 0 {
                 // Left: Virtualized units list inside card
                 card_frame(palette).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
+                    ui.set_max_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.strong(format!("Units ({filtered_len})"));
                     });
                     ui.add_space(4.0);
+                    let list_h = if wide {
+                        (ui.available_height() - 4.0).max(120.0)
+                    } else {
+                        narrow_list_h
+                    };
                     ScrollArea::vertical()
                         .id_salt("systemd_units_table")
                         .max_height(list_h)
@@ -482,9 +490,14 @@ pub fn render_systemd(
                                     }
                                 });
                                 ui.add_space(4.0);
+                                let unit_scroll_h = if wide {
+                                    (avail.y * 0.34).clamp(160.0, 380.0)
+                                } else {
+                                    220.0
+                                };
                                 ScrollArea::vertical()
                                     .id_salt("unit_file_scroll")
-                                    .max_height(220.0)
+                                    .max_height(unit_scroll_h)
                                     .show(ui, |ui| {
                                         ui.add(
                                             egui::TextEdit::multiline(&mut unit_txt.as_str())

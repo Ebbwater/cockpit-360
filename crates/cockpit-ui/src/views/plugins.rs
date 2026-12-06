@@ -7,8 +7,8 @@ use crate::model::{
 use crate::plugins::open_url_in_browser;
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    badge_chip, card_frame, cockpit_card, danger_button, format_bytes, hscroll_table, kv_row,
-    page_header, primary_button, status_pill, wide_or_vscroll,
+    SplitConfig, badge_chip, card_frame, cockpit_card, danger_button, format_bytes, hscroll_table,
+    kv_row, page_header, primary_button, responsive_split, status_pill, wide_or_vscroll,
 };
 
 pub struct PluginsNavAction {
@@ -149,19 +149,20 @@ pub fn render_plugins(
 
     let avail = ui.available_size();
     let wide = avail.x >= 760.0;
-    let left_w = 270.0f32.min((avail.x * 0.34).max(200.0));
-    let pkg_list_h = if wide {
-        (avail.y - 64.0).max(140.0)
-    } else {
-        (avail.y * 0.32).clamp(130.0, 220.0)
-    };
+    let narrow_pkg_h = (avail.y * 0.32).clamp(130.0, 220.0);
 
     wide_or_vscroll(ui, wide, "plugins_narrow_outer", |ui| {
         let render_pkg_list = |ui: &mut Ui, session: &mut HostSessionState, cmds: &mut Vec<UiCommand>| {
             card_frame(palette).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                ui.set_max_width(ui.available_width());
                 ui.strong(format!("Packages ({})", filtered.len()));
                 ui.add_space(4.0);
+                let pkg_list_h = if wide {
+                    (ui.available_height() - 4.0).max(140.0)
+                } else {
+                    narrow_pkg_h
+                };
                 ScrollArea::vertical()
                     .id_salt("plugins_pkg_scroll")
                     .max_height(pkg_list_h)
@@ -334,13 +335,13 @@ pub fn render_plugins(
 
             // Render native experience for supported plugins!
             match plugin.id.as_str() {
-                "processes" => render_processes_plugin(ui, palette, session, cmds),
+                "processes" => render_processes_plugin(ui, palette, session, wide, cmds),
                 "cockpit-tailscale" | "cockpit-tailscaled" => {
-                    render_tailscale_plugin(ui, palette, session, cmds);
+                    render_tailscale_plugin(ui, palette, session, wide, cmds);
                 }
                 "explorer" => render_explorer_plugin(ui, palette, session, &mut nav, cmds),
                 _ if plugin.kind == PluginKind::PtyCommand => {
-                    render_pty_plugin(ui, palette, session, &plugin, terminal_focused, cmds);
+                    render_pty_plugin(ui, palette, session, &plugin, terminal_focused, wide, cmds);
                 }
                 _ => {
                     render_generic_plugin_card(ui, palette, session, &plugin, cmds);
@@ -348,24 +349,20 @@ pub fn render_plugins(
             }
         };
 
-        if wide {
-            let right_w = (avail.x - left_w - 14.0).max(260.0);
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(left_w);
+        responsive_split(
+            ui,
+            SplitConfig::new("plugins_split")
+                .breakpoint(760.0)
+                .default_fraction(0.28)
+                .min_widths(200.0, 280.0),
+            |ui, pane| {
+                if pane == 0 {
                     render_pkg_list(ui, session, cmds);
-                });
-                ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    ui.set_width(right_w);
+                } else {
                     render_workspace(ui, session, cmds);
-                });
-            });
-        } else {
-            render_pkg_list(ui, session, cmds);
-            ui.add_space(10.0);
-            render_workspace(ui, session, cmds);
-        }
+                }
+            },
+        );
     });
 
     nav
@@ -412,6 +409,7 @@ fn render_pty_plugin(
     session: &mut HostSessionState,
     plugin: &DiscoveredPlugin,
     focused: &mut bool,
+    wide: bool,
     cmds: &mut Vec<UiCommand>,
 ) {
     let same_pkg = session.plugin_pty_pkg.as_deref() == Some(plugin.id.as_str());
@@ -449,10 +447,18 @@ fn render_pty_plugin(
                 );
                 return;
             }
-            let (input, resized) =
-                session
-                    .plugin_pty
-                    .ui_with_font_size(ui, focused, session.terminal_font_size);
+            let pty_h = if wide {
+                (ui.available_height() - 4.0).max(180.0)
+            } else {
+                (ui.ctx().viewport_rect().height() * 0.52).clamp(220.0, 440.0)
+            };
+            let (input, resized) = ui
+                .allocate_ui(egui::vec2(ui.available_width(), pty_h), |ui| {
+                    session
+                        .plugin_pty
+                        .ui_with_font_size(ui, focused, session.terminal_font_size)
+                })
+                .inner;
             if let Some((c, r)) = resized
                 && session.plugin_pty_open
             {
@@ -491,6 +497,7 @@ fn render_processes_plugin(
     ui: &mut Ui,
     palette: &CockpitPalette,
     session: &mut HostSessionState,
+    wide: bool,
     cmds: &mut Vec<UiCommand>,
 ) {
     if session.processes.is_empty() && session.processes_error.is_none() {
@@ -586,7 +593,11 @@ fn render_processes_plugin(
                 }
             });
 
-            let avail_h = (ui.available_height() - 12.0).max(140.0);
+            let avail_h = if wide {
+                (ui.available_height() - 8.0).max(140.0)
+            } else {
+                340.0
+            };
             ScrollArea::vertical()
                 .id_salt("procs_scroll")
                 .max_height(avail_h)
@@ -661,6 +672,7 @@ fn render_tailscale_plugin(
     ui: &mut Ui,
     palette: &CockpitPalette,
     session: &mut HostSessionState,
+    wide: bool,
     cmds: &mut Vec<UiCommand>,
 ) {
     let ts = &session.tailscale_plugin;
@@ -712,9 +724,14 @@ fn render_tailscale_plugin(
             ui.add_space(10.0);
             ui.strong(format!("Tailnet Peers ({})", ts.peers.len()));
             ui.add_space(4.0);
+            let ts_scroll_h = if wide {
+                (ui.available_height() - 8.0).max(140.0)
+            } else {
+                320.0
+            };
             ScrollArea::vertical()
                 .id_salt("ts_plugin_peers")
-                .max_height((ui.available_height() - 12.0).max(140.0))
+                .max_height(ts_scroll_h)
                 .show(ui, |ui| {
                     hscroll_table(ui, "ts_peers_grid_hscroll", |ui| {
                         Grid::new("ts_peers_grid")

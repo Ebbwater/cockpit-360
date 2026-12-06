@@ -3,8 +3,8 @@ use egui::{Grid, RichText, ScrollArea, Ui};
 use crate::model::{ConfirmAction, HostSessionState, StorageSubTab, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    badge_chip, cockpit_card, danger_button, format_bytes, format_rate, hscroll_table, kv_row,
-    page_header, responsive_pair, segmented_bar, status_pill,
+    SplitConfig, badge_chip, cockpit_card, danger_button, format_bytes, format_rate,
+    hscroll_table, kv_row, page_header, responsive_split, segmented_bar, status_pill,
 };
 
 pub struct StorageNavAction {
@@ -82,7 +82,7 @@ pub fn render_storage(
     });
     ui.add_space(6.0);
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.selectable_value(
             &mut session.storage_subtab,
             StorageSubTab::Overview,
@@ -167,7 +167,7 @@ pub fn render_storage(
                                             ));
                                         });
                                         ui.label(format_bytes(m.avail_bytes));
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
                                             if ui.small_button("Browse").clicked() {
                                                 nav.open_dir = Some(m.mountpoint.clone());
                                             }
@@ -192,7 +192,13 @@ pub fn render_storage(
                 );
             }
             StorageSubTab::Drives => {
-                responsive_pair(ui, 720.0, |ui, pane| {
+                responsive_split(
+                    ui,
+                    SplitConfig::new("storage_drives_split")
+                        .breakpoint(720.0)
+                        .default_fraction(0.52)
+                        .min_widths(240.0, 240.0),
+                    |ui, pane| {
                     if pane == 0 {
                     cockpit_card(
                         ui,

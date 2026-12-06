@@ -1,6 +1,8 @@
+use std::cell::Cell;
+
 use egui::{
-    Align, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, RichText, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2,
+    Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Pos2, Rect,
+    Response, RichText, Sense, Shape, Sides, Stroke, StrokeKind, TextWrapMode, Ui, UiBuilder, Vec2,
 };
 
 use crate::theme::{CockpitPalette, StatusTone};
@@ -237,23 +239,235 @@ pub fn card_frame(palette: &CockpitPalette) -> Frame {
         .inner_margin(Margin::same(14))
 }
 
+thread_local! {
+    static CARD_TARGET_MIN_HEIGHT: Cell<Option<f32>> = const { Cell::new(None) };
+    static CARD_NATURAL_HEIGHT: Cell<Option<f32>> = const { Cell::new(None) };
+}
+
+/// Configuration for [`responsive_split`], a resizable two-pane module container that
+/// automatically stacks vertically when available width drops below `breakpoint`.
+#[derive(Debug, Clone, Copy)]
+pub struct SplitConfig<'a> {
+    pub id_salt: &'a str,
+    pub breakpoint: f32,
+    pub default_fraction: f32,
+    pub min_left: f32,
+    pub min_right: f32,
+    pub match_heights: bool,
+}
+
+impl<'a> SplitConfig<'a> {
+    pub fn new(id_salt: &'a str) -> Self {
+        Self {
+            id_salt,
+            breakpoint: 720.0,
+            default_fraction: 0.5,
+            min_left: 220.0,
+            min_right: 220.0,
+            match_heights: false,
+        }
+    }
+
+    pub fn breakpoint(mut self, breakpoint: f32) -> Self {
+        self.breakpoint = breakpoint;
+        self
+    }
+
+    pub fn default_fraction(mut self, frac: f32) -> Self {
+        self.default_fraction = frac.clamp(0.15, 0.85);
+        self
+    }
+
+    pub fn min_widths(mut self, min_left: f32, min_right: f32) -> Self {
+        self.min_left = min_left;
+        self.min_right = min_right;
+        self
+    }
+
+    pub fn match_heights(mut self, match_heights: bool) -> Self {
+        self.match_heights = match_heights;
+        self
+    }
+}
+
+/// Renders pane `0` and pane `1` side-by-side with a draggable resize splitter when
+/// `ui.available_width() >= cfg.breakpoint` (and wide enough for both minimum pane widths),
+/// or stacks them vertically when narrower. Both panes are strictly width-bounded so inner
+/// tables or long labels cannot overflow into sibling modules.
+pub fn responsive_split(
+    ui: &mut Ui,
+    cfg: SplitConfig<'_>,
+    mut render_pane: impl FnMut(&mut Ui, usize),
+) {
+    const SPLITTER_W: f32 = 10.0;
+
+    let avail_rect = ui.available_rect_before_wrap();
+    let avail_w = avail_rect.width().max(1.0);
+    let side_by_side =
+        avail_w >= cfg.breakpoint && avail_w >= cfg.min_left + cfg.min_right + SPLITTER_W;
+
+    if !side_by_side {
+        ui.scope(|ui| {
+            ui.set_max_width(avail_w);
+            render_pane(ui, 0);
+        });
+        ui.add_space(10.0);
+        ui.scope(|ui| {
+            ui.set_max_width(avail_w);
+            render_pane(ui, 1);
+        });
+        return;
+    }
+
+    let state_id = ui.make_persistent_id(("cockpit_split", cfg.id_salt));
+    let height_id = state_id.with("nat_heights");
+
+    let stored_frac = ui
+        .ctx()
+        .data_mut(|d| d.get_persisted::<f32>(state_id))
+        .unwrap_or(cfg.default_fraction);
+
+    let usable_w = (avail_w - SPLITTER_W).max(cfg.min_left + cfg.min_right);
+    let max_left = (usable_w - cfg.min_right).max(cfg.min_left);
+    let left_w = (usable_w * stored_frac).clamp(cfg.min_left, max_left);
+    let right_w = (usable_w - left_w).max(cfg.min_right);
+
+    let prev_right_h = if cfg.match_heights {
+        ui.ctx()
+            .data_mut(|d| d.get_temp::<f32>(height_id))
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+
+    let pane_bottom = avail_rect.bottom().max(avail_rect.top() + 1.0);
+    let left_rect = Rect::from_min_max(
+        avail_rect.min,
+        Pos2::new(avail_rect.min.x + left_w, pane_bottom),
+    );
+    let right_rect = Rect::from_min_max(
+        Pos2::new(avail_rect.min.x + left_w + SPLITTER_W, avail_rect.min.y),
+        Pos2::new(avail_rect.min.x + left_w + SPLITTER_W + right_w, pane_bottom),
+    );
+
+    // Pane 0 (left)
+    CARD_TARGET_MIN_HEIGHT.set(if cfg.match_heights && prev_right_h > 0.0 {
+        Some(prev_right_h)
+    } else {
+        None
+    });
+    CARD_NATURAL_HEIGHT.set(None);
+    let mut left_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(left_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    let left_clip = left_ui.clip_rect().intersect(Rect::from_min_max(
+        Pos2::new(left_rect.min.x - 1.0, f32::NEG_INFINITY),
+        Pos2::new(left_rect.max.x + 1.0, f32::INFINITY),
+    ));
+    left_ui.set_clip_rect(left_clip);
+    render_pane(&mut left_ui, 0);
+    CARD_TARGET_MIN_HEIGHT.set(None);
+    let left_used_h = left_ui.min_rect().height();
+    let left_natural_h = CARD_NATURAL_HEIGHT.take().unwrap_or(left_used_h);
+
+    // Pane 1 (right)
+    CARD_TARGET_MIN_HEIGHT.set(if cfg.match_heights {
+        Some(left_natural_h)
+    } else {
+        None
+    });
+    CARD_NATURAL_HEIGHT.set(None);
+    let mut right_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(right_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    let right_clip = right_ui.clip_rect().intersect(Rect::from_min_max(
+        Pos2::new(right_rect.min.x - 1.0, f32::NEG_INFINITY),
+        Pos2::new(right_rect.max.x + 1.0, f32::INFINITY),
+    ));
+    right_ui.set_clip_rect(right_clip);
+    render_pane(&mut right_ui, 1);
+    CARD_TARGET_MIN_HEIGHT.set(None);
+    let right_used_h = right_ui.min_rect().height();
+    let right_natural_h = CARD_NATURAL_HEIGHT.take().unwrap_or(right_used_h);
+
+    if cfg.match_heights {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(height_id, right_natural_h));
+    }
+
+    let row_h = left_used_h.max(right_used_h).max(24.0);
+
+    // Interactive vertical splitter handle between panes (drag to resize, double-click to reset)
+    let split_rect = Rect::from_min_size(
+        Pos2::new(avail_rect.min.x + left_w, avail_rect.min.y),
+        Vec2::new(SPLITTER_W, row_h),
+    );
+    let split_resp = ui.interact(
+        split_rect,
+        state_id.with("handle"),
+        Sense::click_and_drag(),
+    );
+    let active = split_resp.hovered() || split_resp.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+    }
+
+    let line_color = if active {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals()
+            .widgets
+            .noninteractive
+            .bg_stroke
+            .color
+            .linear_multiply(0.75)
+    };
+    let cx = split_rect.center().x;
+    let cy = split_rect.center().y;
+    let p = ui.painter();
+    p.line_segment(
+        [
+            Pos2::new(cx, split_rect.top() + 6.0),
+            Pos2::new(cx, split_rect.bottom() - 6.0),
+        ],
+        Stroke::new(if active { 2.0 } else { 1.0 }, line_color),
+    );
+    for dy in [-6.0f32, 0.0, 6.0] {
+        p.circle_filled(Pos2::new(cx, cy + dy), if active { 1.8 } else { 1.2 }, line_color);
+    }
+
+    if split_resp.double_clicked() {
+        ui.ctx()
+            .data_mut(|d| d.insert_persisted(state_id, cfg.default_fraction));
+    } else if split_resp.dragged() {
+        let new_left = (left_w + split_resp.drag_delta().x).clamp(cfg.min_left, max_left);
+        let new_frac = (new_left / usable_w).clamp(0.15, 0.85);
+        ui.ctx()
+            .data_mut(|d| d.insert_persisted(state_id, new_frac));
+    }
+
+    let total_rect = Rect::from_min_size(avail_rect.min, Vec2::new(avail_w, row_h));
+    ui.advance_cursor_after_rect(total_rect);
+}
+
 /// Renders pane `0` and pane `1` side-by-side when `ui.available_width() >= breakpoint`,
 /// otherwise stacks them vertically so modules never crush or clip on narrow windows.
 pub fn responsive_pair(
     ui: &mut Ui,
     breakpoint: f32,
-    mut render_pane: impl FnMut(&mut Ui, usize),
+    render_pane: impl FnMut(&mut Ui, usize),
 ) {
-    if ui.available_width() >= breakpoint {
-        ui.columns(2, |cols| {
-            render_pane(&mut cols[0], 0);
-            render_pane(&mut cols[1], 1);
-        });
-    } else {
-        render_pane(ui, 0);
-        ui.add_space(10.0);
-        render_pane(ui, 1);
-    }
+    let salt_id: Id = ui.next_auto_id();
+    let salt_str = format!("pair_{:x}", salt_id.value());
+    responsive_split(
+        ui,
+        SplitConfig::new(&salt_str).breakpoint(breakpoint),
+        render_pane,
+    );
 }
 
 /// Wraps wide multi-column tables in a horizontal scroll area so columns and trailing
@@ -296,43 +510,64 @@ pub fn cockpit_card<R>(
     header_right: impl FnOnce(&mut Ui),
     body: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    card_frame(palette)
-        .show(ui, |ui| {
-            let avail_w = ui.available_width();
-            ui.set_min_width(avail_w);
-            if avail_w < 380.0 {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(title)
-                            .size(14.5)
-                            .strong()
-                            .color(palette.text_primary),
-                    )
-                    .wrap(),
+    let target_outer_h = CARD_TARGET_MIN_HEIGHT.take();
+    let max_outer_w = ui.available_width().max(1.0);
+    let mut natural_outer_h = 0.0f32;
+
+    let frame_resp = card_frame(palette).show(ui, |ui| {
+    let avail_w = ui.available_width().min((max_outer_w - 28.0).max(1.0)).max(1.0);
+        ui.set_min_width(avail_w);
+        ui.set_max_width(avail_w);
+        if avail_w < 410.0 {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(title)
+                        .size(14.5)
+                        .strong()
+                        .color(palette.text_primary),
+                )
+                .wrap(),
+            );
+            ui.horizontal_wrapped(header_right);
+        } else {
+            Sides::new()
+                .shrink_left()
+                .wrap_mode(TextWrapMode::Wrap)
+                .show(
+                    ui,
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(title)
+                                    .size(14.5)
+                                    .strong()
+                                    .color(palette.text_primary),
+                            )
+                            .wrap(),
+                        );
+                    },
+                    |ui| {
+                        header_right(ui);
+                    },
                 );
-                ui.horizontal_wrapped(header_right);
-            } else {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(title)
-                                .size(14.5)
-                                .strong()
-                                .color(palette.text_primary),
-                        )
-                        .wrap(),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.horizontal_wrapped(header_right);
-                    });
-                });
+        }
+        ui.add_space(4.0);
+        paint_hairline(ui, palette.border);
+        ui.add_space(8.0);
+        let res = body(ui);
+        let natural_inner_h = ui.min_rect().height();
+        natural_outer_h = natural_inner_h + 28.0;
+        if let Some(target_h) = target_outer_h {
+            let min_inner = (target_h - 28.0).max(0.0);
+            if min_inner > natural_inner_h {
+                ui.set_min_height(min_inner);
             }
-            ui.add_space(4.0);
-            paint_hairline(ui, palette.border);
-            ui.add_space(8.0);
-            body(ui)
-        })
-        .inner
+        }
+        res
+    });
+
+    CARD_NATURAL_HEIGHT.set(Some(natural_outer_h));
+    frame_resp.inner
 }
 
 pub fn paint_hairline(ui: &mut Ui, color: Color32) {
@@ -438,17 +673,22 @@ pub fn page_header(
         });
     };
 
-    if ui.available_width() < 680.0 {
+    if ui.available_width() < 760.0 {
         title_block(ui);
         ui.add_space(6.0);
         ui.horizontal_wrapped(right);
     } else {
-        ui.horizontal(|ui| {
-            ui.allocate_ui(egui::vec2((ui.available_width() * 0.56).max(240.0), 0.0), title_block);
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.horizontal_wrapped(right);
-            });
-        });
+        Sides::new()
+            .shrink_left()
+            .wrap_mode(TextWrapMode::Wrap)
+            .spacing(16.0)
+            .show(
+                ui,
+                title_block,
+                |ui| {
+                    right(ui);
+                },
+            );
     }
     ui.add_space(6.0);
     paint_hairline(ui, palette.border);
@@ -473,7 +713,7 @@ pub fn segmented_bar(
     height: f32,
     segments: &[(f32, Color32, &str)],
 ) {
-    let w = ui.available_width().max(80.0);
+    let w = ui.available_width().max(24.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, palette.well_bg);
@@ -517,7 +757,7 @@ pub fn time_series_chart(
     unit_formatter: impl Fn(f32) -> String,
     series: &[ChartSeries<'_>],
 ) {
-    let w = ui.available_width().max(96.0);
+    let w = ui.available_width().max(48.0);
     let (outer, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
     let painter = ui.painter_at(outer);
 
