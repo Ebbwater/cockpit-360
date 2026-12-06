@@ -148,7 +148,7 @@ pub fn render_overview(
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new("Software Updates")
-                                        .size(12.5)
+                                        .size(palette.pt(12.5))
                                         .color(palette.text_secondary),
                                 );
                                 if updates_count > 0 {
@@ -429,7 +429,7 @@ pub fn render_overview(
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new("Hostname")
-                                        .size(12.5)
+                                        .size(palette.pt(12.5))
                                         .color(palette.text_secondary),
                                 );
                                 let shown_host = if !ov.pretty_hostname.is_empty() {
@@ -453,7 +453,7 @@ pub fn render_overview(
 
                                 ui.label(
                                     RichText::new("System Time")
-                                        .size(12.5)
+                                        .size(palette.pt(12.5))
                                         .color(palette.text_secondary),
                                 );
                                 ui.label(if ov.timezone.is_empty() {
@@ -469,7 +469,7 @@ pub fn render_overview(
 
                                 ui.label(
                                     RichText::new("NTP Sync")
-                                        .size(12.5)
+                                        .size(palette.pt(12.5))
                                         .color(palette.text_secondary),
                                 );
                                 let ntp_txt = match (ov.ntp_enabled, ov.ntp_synchronized) {
@@ -494,7 +494,7 @@ pub fn render_overview(
 
                                 ui.label(
                                     RichText::new("systemd")
-                                        .size(12.5)
+                                        .size(palette.pt(12.5))
                                         .color(palette.text_secondary),
                                 );
                                 ui.label(format!(
@@ -513,7 +513,7 @@ pub fn render_overview(
 
                                 ui.label(
                                     RichText::new("Endpoint")
-                                        .size(12.5)
+                                        .size(palette.pt(12.5))
                                         .color(palette.text_secondary),
                                 );
                                 ui.add(

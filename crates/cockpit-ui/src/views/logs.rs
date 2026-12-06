@@ -230,17 +230,17 @@ fn render_journal_list(
                                 ui.painter().rect_filled(bar_rect, 1.0, prio_color);
                                 ui.monospace(
                                     RichText::new(&entry.timestamp_display)
-                                        .size(11.5)
+                                        .size(palette.pt(11.5))
                                         .color(palette.text_muted),
                                 );
                                 badge_chip(ui, palette, priority_short(entry.priority), tone);
                                 ui.monospace(
                                     RichText::new(&entry.unit)
-                                        .size(12.0)
+                                        .size(palette.pt(12.0))
                                         .strong()
                                         .color(palette.accent),
                                 );
-                                ui.monospace(RichText::new(&entry.message).size(12.0));
+                                ui.monospace(RichText::new(&entry.message).size(palette.pt(12.0)));
                             });
                         })
                         .response;

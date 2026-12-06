@@ -635,15 +635,15 @@ pub fn render_network(
                                     ui.horizontal_wrapped(|ui| {
                                         ui.monospace(
                                             RichText::new(&e.timestamp_display)
-                                                .size(11.5)
+                                                .size(palette.pt(11.5))
                                                 .color(palette.text_muted),
                                         );
                                         ui.monospace(
                                             RichText::new(&e.unit)
-                                                .size(11.5)
+                                                .size(palette.pt(11.5))
                                                 .color(palette.accent),
                                         );
-                                        ui.monospace(RichText::new(&e.message).size(12.0));
+                                        ui.monospace(RichText::new(&e.message).size(palette.pt(12.0)));
                                     });
                                 }
                             }

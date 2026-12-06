@@ -294,7 +294,7 @@ pub fn render_plugins(
                             }
                             ui.monospace(
                                 RichText::new(ext_url)
-                                    .size(11.5)
+                                    .size(palette.pt(11.5))
                                     .color(palette.text_muted),
                             );
                         } else if let Some(base) = &session.plugin_proxy_url {
@@ -461,9 +461,12 @@ fn render_pty_plugin(
             };
             let (input, resized) = ui
                 .allocate_ui(egui::vec2(ui.available_width(), pty_h), |ui| {
-                    session
-                        .plugin_pty
-                        .ui_with_font_size(ui, focused, session.terminal_font_size)
+                    session.plugin_pty.ui_with_palette(
+                        ui,
+                        focused,
+                        session.terminal_font_size,
+                        palette,
+                    )
                 })
                 .inner;
             if let Some((c, r)) = resized

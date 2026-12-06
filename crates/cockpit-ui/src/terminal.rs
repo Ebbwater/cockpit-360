@@ -6,6 +6,8 @@ use egui::{
     text::LayoutJob,
 };
 
+use crate::theme::CockpitPalette;
+
 #[derive(Clone)]
 struct CachedRow {
     galley: Arc<Galley>,
@@ -23,6 +25,7 @@ pub struct TerminalEmulator {
     cached_cols: u16,
     cached_rows: u16,
     cached_font_bits: u32,
+    cached_theme_hash: u64,
     cached_rows_data: Vec<CachedRow>,
 }
 
@@ -39,6 +42,7 @@ impl TerminalEmulator {
             cached_cols: 0,
             cached_rows: 0,
             cached_font_bits: 0,
+            cached_theme_hash: 0,
             cached_rows_data: Vec::new(),
         }
     }
@@ -106,12 +110,25 @@ impl TerminalEmulator {
         }
     }
 
-    fn ensure_row_cache(&mut self, painter: &egui::Painter, font: &FontId, fg_default: Color32, bg_default: Color32) {
+    fn ensure_row_cache(
+        &mut self,
+        painter: &egui::Painter,
+        font: &FontId,
+        fg_default: Color32,
+        bg_default: Color32,
+        is_dark: bool,
+    ) {
         let font_bits = font.size.to_bits();
+        let fg_a = fg_default.to_array();
+        let bg_a = bg_default.to_array();
+        let theme_hash = u64::from_le_bytes([
+            fg_a[0], fg_a[1], fg_a[2], bg_a[0], bg_a[1], bg_a[2], u8::from(is_dark), 0x5A,
+        ]);
         if self.cached_gen == self.generation
             && self.cached_cols == self.cols
             && self.cached_rows == self.rows
             && self.cached_font_bits == font_bits
+            && self.cached_theme_hash == theme_hash
             && self.cached_rows_data.len() == self.rows as usize
         {
             return;
@@ -138,8 +155,8 @@ impl TerminalEmulator {
                 };
 
                 let (mut fg, mut bg) = (
-                    vt_color_to_egui(cell.fgcolor(), fg_default, cell.bold()),
-                    vt_color_to_egui(cell.bgcolor(), bg_default, false),
+                    vt_color_to_egui(cell.fgcolor(), fg_default, cell.bold(), is_dark),
+                    vt_color_to_egui(cell.bgcolor(), bg_default, false, is_dark),
                 );
                 if cell.inverse() {
                     std::mem::swap(&mut fg, &mut bg);
@@ -207,6 +224,7 @@ impl TerminalEmulator {
         self.cached_cols = self.cols;
         self.cached_rows = self.rows;
         self.cached_font_bits = font_bits;
+        self.cached_theme_hash = theme_hash;
     }
 
     /// Renders the terminal screen at default 13.5px font and returns `(input_bytes, optional_new_size)`.
@@ -214,12 +232,54 @@ impl TerminalEmulator {
         self.ui_with_font_size(ui, focused, 13.5)
     }
 
-    /// Renders the terminal screen at `font_size` and returns `(input_bytes, optional_new_size)`.
+    /// Renders the terminal screen at `font_size` using default dark colors.
     pub fn ui_with_font_size(
         &mut self,
         ui: &mut Ui,
         focused: &mut bool,
         font_size: f32,
+    ) -> (Vec<u8>, Option<(u16, u16)>) {
+        self.ui_with_colors(
+            ui,
+            focused,
+            font_size,
+            Color32::from_rgb(16, 19, 24),
+            Color32::from_rgb(225, 230, 238),
+            Color32::from_rgb(96, 175, 255),
+            true,
+        )
+    }
+
+    /// Renders the terminal screen at `font_size` styled with the active [`CockpitPalette`].
+    pub fn ui_with_palette(
+        &mut self,
+        ui: &mut Ui,
+        focused: &mut bool,
+        font_size: f32,
+        palette: &CockpitPalette,
+    ) -> (Vec<u8>, Option<(u16, u16)>) {
+        let is_dark = is_color_dark(palette.term_bg);
+        self.ui_with_colors(
+            ui,
+            focused,
+            font_size,
+            palette.term_bg,
+            palette.term_fg,
+            palette.term_cursor,
+            is_dark,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ui_with_colors(
+        &mut self,
+        ui: &mut Ui,
+        focused: &mut bool,
+        font_size: f32,
+        bg_default: Color32,
+        fg_default: Color32,
+        cursor_accent: Color32,
+        is_dark: bool,
     ) -> (Vec<u8>, Option<(u16, u16)>) {
         let font = FontId::monospace(font_size.clamp(9.0, 24.0));
         let char_w = ui.fonts_mut(|f| f.glyph_width(&font, 'M')).max(7.5);
@@ -278,8 +338,6 @@ impl TerminalEmulator {
             }
         }
 
-        let bg_default = Color32::from_rgb(16, 19, 24);
-        let fg_default = Color32::from_rgb(225, 230, 238);
         let border_color = if *focused {
             ui.visuals().selection.stroke.color
         } else {
@@ -295,7 +353,7 @@ impl TerminalEmulator {
             egui::StrokeKind::Inside,
         );
 
-        self.ensure_row_cache(&painter, &font, fg_default, bg_default);
+        self.ensure_row_cache(&painter, &font, fg_default, bg_default, is_dark);
 
         let origin = rect.min + Vec2::new(6.0, 6.0);
         let screen = self.parser.screen();
@@ -319,9 +377,19 @@ impl TerminalEmulator {
                     Vec2::new(char_w, row_h),
                 );
                 let c = if *focused {
-                    Color32::from_rgb(96, 175, 255)
+                    Color32::from_rgba_unmultiplied(
+                        cursor_accent.r(),
+                        cursor_accent.g(),
+                        cursor_accent.b(),
+                        145,
+                    )
                 } else {
-                    Color32::from_rgb(90, 96, 110)
+                    Color32::from_rgba_unmultiplied(
+                        fg_default.r(),
+                        fg_default.g(),
+                        fg_default.b(),
+                        55,
+                    )
                 };
                 painter.rect_filled(cur_rect, 1.0, c);
             }
@@ -563,19 +631,24 @@ fn key_to_ansi(key: Key, mods: Modifiers) -> Option<&'static [u8]> {
     }
 }
 
-fn vt_color_to_egui(c: vt100::Color, default: Color32, bold: bool) -> Color32 {
+fn is_color_dark(c: Color32) -> bool {
+    let luma = 0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b());
+    luma < 128.0
+}
+
+fn vt_color_to_egui(c: vt100::Color, default: Color32, bold: bool, is_dark: bool) -> Color32 {
     match c {
         vt100::Color::Default => default,
         vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
         vt100::Color::Idx(idx) => {
             let idx = if bold && idx < 8 { idx + 8 } else { idx };
-            ansi_256_color(idx)
+            ansi_256_color(idx, is_dark)
         }
     }
 }
 
-fn ansi_256_color(idx: u8) -> Color32 {
-    const ANSI_16: [[u8; 3]; 16] = [
+fn ansi_256_color(idx: u8, is_dark: bool) -> Color32 {
+    const ANSI_16_DARK: [[u8; 3]; 16] = [
         [24, 26, 31],
         [224, 108, 117],
         [152, 195, 121],
@@ -593,9 +666,28 @@ fn ansi_256_color(idx: u8) -> Color32 {
         [114, 209, 222],
         [245, 247, 250],
     ];
+    const ANSI_16_LIGHT: [[u8; 3]; 16] = [
+        [232, 234, 238],
+        [201, 48, 56],
+        [56, 134, 48],
+        [168, 112, 12],
+        [28, 102, 204],
+        [146, 56, 176],
+        [18, 126, 140],
+        [56, 62, 74],
+        [130, 136, 150],
+        [182, 32, 42],
+        [40, 112, 36],
+        [140, 90, 8],
+        [20, 84, 182],
+        [122, 40, 152],
+        [12, 104, 118],
+        [24, 28, 36],
+    ];
     match idx {
         0..=15 => {
-            let [r, g, b] = ANSI_16[idx as usize];
+            let table = if is_dark { &ANSI_16_DARK } else { &ANSI_16_LIGHT };
+            let [r, g, b] = table[idx as usize];
             Color32::from_rgb(r, g, b)
         }
         16..=231 => {

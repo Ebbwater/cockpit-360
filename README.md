@@ -13,6 +13,7 @@ Unlike browser tabs or WebKitGTK/Electron wrappers, Cockpit 360 renders natively
 - **Real Cockpit Protocol:** Speaks length-prefixed & WebSocket normalized framing with `flow-control` backpressure, `dbus-json3`, `metrics1`, `stream`, `fsread1`/`fswatch1`/`fsreplace1`, `cockpit.Superuser`, and `http-stream1` (`packages`).
 - **Tailscale Peer Auto-Discovery:** Detects local Linux peers via `tailscale status --json` for one-click SSH or `wss://:9090` setup.
 - **Native Views:** System Overview (`metrics1` live sparkline + host snapshot), `systemd` Unit Manager (instant `ListUnits` + background `ListUnitFiles` merge + live D-Bus signals), Live Journal Logs (`journalctl -f`), Storage (filesystems mount/remount/unmount, SMART health, LVM/MD RAID visibility), Networking (NetworkManager IPv4/DNS editing, `ufw`/`firewalld` rule management, per-NIC throughput charts), Multi-Tab Interactive PTY Terminal + Resizable Bottom Drawer (`` Ctrl+` ``), Remote Files Explorer (create, rename, chmod, delete, upload/download, atomic `fsreplace1` save), and Legacy Plugin Loopback Proxy + optional `wry` WebView host (`--features webview`).
+- **Settings, Themes & Scaling:** In-app Settings (`Ctrl+,`) featuring built-in Cockpit Dark/Light plus 17 `herdr-cli`-inspired themes, adjustable UI text size, terminal font size, overall app scale (`Ctrl+=`/`Ctrl-`/`Ctrl+0`), and integrated GitHub Releases version check & self-updater.
 
 ## Workspace Layout
 

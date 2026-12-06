@@ -305,27 +305,18 @@ pub fn sidebar_toggle_button(ui: &mut Ui, palette: &CockpitPalette, open: bool) 
     }
 
     let bg = if resp.is_pointer_button_down_on() {
-        Color32::from_rgba_unmultiplied(
-            palette.accent.r(),
-            palette.accent.g(),
-            palette.accent.b(),
-            56,
-        )
+        palette.accent_tint
     } else if resp.hovered() {
-        Color32::from_rgb(44, 54, 60)
+        palette.masthead_surface_hover
     } else {
-        Color32::from_rgb(28, 35, 39)
+        palette.masthead_surface
     };
     let border = if resp.hovered() || resp.has_focus() {
         Stroke::new(1.2, palette.accent)
     } else {
-        Stroke::new(1.0, Color32::from_rgb(76, 90, 98))
+        Stroke::new(1.0, palette.masthead_border)
     };
-    let fg = if resp.hovered() {
-        Color32::from_rgb(245, 247, 248)
-    } else {
-        Color32::from_rgb(220, 228, 232)
-    };
+    let fg = palette.masthead_text;
 
     let p = ui.painter();
     p.rect(rect, 5.0, bg, border, StrokeKind::Inside);
@@ -673,7 +664,7 @@ pub fn cockpit_card<R>(
             ui.add(
                 egui::Label::new(
                     RichText::new(title)
-                        .size(14.5)
+                        .size(palette.pt(14.5))
                         .strong()
                         .color(palette.text_primary),
                 )
@@ -690,7 +681,7 @@ pub fn cockpit_card<R>(
                         ui.add(
                             egui::Label::new(
                                 RichText::new(title)
-                                    .size(14.5)
+                                    .size(palette.pt(14.5))
                                     .strong()
                                     .color(palette.text_primary),
                             )
@@ -744,7 +735,7 @@ pub fn status_pill(ui: &mut Ui, palette: &CockpitPalette, text: &str, tone: Stat
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
                 ui.painter().circle_filled(dot_rect.center(), 3.0, fg);
-                ui.label(RichText::new(text).size(11.5).strong().color(fg));
+                ui.label(RichText::new(text).size(palette.pt(11.5)).strong().color(fg));
             });
         })
         .response
@@ -762,19 +753,14 @@ pub fn badge_chip(ui: &mut Ui, palette: &CockpitPalette, text: &str, tone: Statu
         .corner_radius(CornerRadius::same(5))
         .inner_margin(Margin::symmetric(6, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).color(fg));
+            ui.label(RichText::new(text).size(palette.pt(11.0)).color(fg));
         })
         .response
 }
 
-/// Primary teal action button matching PatternFly / Ebbwater primary CTA.
+/// Primary accent action button with theme-matched foreground contrast.
 pub fn primary_button(ui: &mut Ui, palette: &CockpitPalette, text: &str) -> Response {
-    let fg = if palette.mode == crate::theme::ThemeMode::Dark {
-        Color32::from_rgb(6, 36, 33)
-    } else {
-        Color32::WHITE
-    };
-    let btn = egui::Button::new(RichText::new(text).strong().color(fg))
+    let btn = egui::Button::new(RichText::new(text).strong().color(palette.accent_fg))
         .fill(palette.accent)
         .stroke(Stroke::new(1.0, palette.accent))
         .corner_radius(CornerRadius::same(6));
@@ -805,7 +791,7 @@ pub fn page_header(
             ui.add(
                 egui::Label::new(
                     RichText::new(title)
-                        .size(20.0)
+                        .size(palette.pt(20.0))
                         .strong()
                         .color(palette.text_primary),
                 )
@@ -815,7 +801,7 @@ pub fn page_header(
                 ui.add(
                     egui::Label::new(
                         RichText::new(subtitle)
-                            .size(12.0)
+                            .size(palette.pt(12.0))
                             .color(palette.text_secondary),
                     )
                     .wrap(),
@@ -848,8 +834,14 @@ pub fn page_header(
 
 /// Renders a two-column key-value specification table inside cards.
 pub fn kv_row(ui: &mut Ui, palette: &CockpitPalette, label: &str, value: &str, mono: bool) {
-    ui.label(RichText::new(label).size(12.5).color(palette.text_secondary));
-    let mut rt = RichText::new(value).size(12.5).color(palette.text_primary);
+    ui.label(
+        RichText::new(label)
+            .size(palette.pt(12.5))
+            .color(palette.text_secondary),
+    );
+    let mut rt = RichText::new(value)
+        .size(palette.pt(12.5))
+        .color(palette.text_primary);
     if mono {
         rt = rt.monospace();
     }
@@ -952,7 +944,7 @@ pub fn time_series_chart(
                 Pos2::new(plot.left() - 6.0, y),
                 egui::Align2::RIGHT_CENTER,
                 unit_formatter(y_max * frac),
-                FontId::monospace(10.0),
+                FontId::monospace(palette.pt(10.0)),
                 palette.text_muted,
             );
         }
@@ -1032,7 +1024,7 @@ pub fn time_series_chart(
             plot.center(),
             egui::Align2::CENTER_CENTER,
             "Collecting telemetry samples...",
-            FontId::proportional(11.5),
+            FontId::proportional(palette.pt(11.5)),
             palette.text_muted,
         );
     }

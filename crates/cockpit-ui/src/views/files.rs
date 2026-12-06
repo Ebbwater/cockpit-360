@@ -227,7 +227,7 @@ pub fn render_files(
                                                 );
                                                 ui.monospace(
                                                     RichText::new(&entry.mode)
-                                                        .size(11.5)
+                                                        .size(palette.pt(11.5))
                                                         .color(palette.text_muted),
                                                 );
                                                 if ui.small_button("Sel").clicked() {

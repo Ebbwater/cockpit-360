@@ -5,6 +5,7 @@ pub mod model;
 pub mod plugins;
 pub mod profiles;
 pub mod secrets;
+pub mod settings;
 pub mod terminal;
 pub mod theme;
 pub mod updater;

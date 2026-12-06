@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::model::ViewTab;
+use crate::theme::{ThemeId, clamp_text_scale, clamp_ui_scale};
 
 fn default_true() -> bool {
     true
@@ -201,29 +202,74 @@ fn default_terminal_font_size() -> f32 {
     13.5
 }
 
-/// Persisted UI layout/theme preferences stored in `preferences.json`.
+fn default_scale() -> f32 {
+    1.0
+}
+
+fn default_dark_theme() -> ThemeId {
+    ThemeId::CockpitDark
+}
+
+fn default_light_theme() -> ThemeId {
+    ThemeId::CockpitLight
+}
+
+/// Persisted UI layout, theme, scale, and updater preferences stored in `preferences.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiPreferences {
+    #[serde(default)]
+    pub theme: Option<ThemeId>,
     #[serde(default = "default_true")]
     pub dark_mode: bool,
+    #[serde(default = "default_dark_theme")]
+    pub last_dark_theme: ThemeId,
+    #[serde(default = "default_light_theme")]
+    pub last_light_theme: ThemeId,
     #[serde(default = "default_true")]
     pub sidebar_open: bool,
+    #[serde(default = "default_scale")]
+    pub text_scale: f32,
+    #[serde(default = "default_scale")]
+    pub ui_scale: f32,
     #[serde(default = "default_terminal_font_size")]
     pub terminal_font_size: f32,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
+            theme: Some(ThemeId::CockpitDark),
             dark_mode: true,
+            last_dark_theme: ThemeId::CockpitDark,
+            last_light_theme: ThemeId::CockpitLight,
             sidebar_open: true,
+            text_scale: 1.0,
+            ui_scale: 1.0,
             terminal_font_size: 13.5,
+            auto_check_updates: true,
         }
+    }
+}
+
+impl UiPreferences {
+    /// Resolves the effective theme, gracefully migrating legacy `dark_mode`-only configs.
+    pub fn resolved_theme(&self) -> ThemeId {
+        self.theme.unwrap_or(if self.dark_mode {
+            ThemeId::CockpitDark
+        } else {
+            ThemeId::CockpitLight
+        })
     }
 }
 
 fn preferences_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("cockpit-360").join("preferences.json"))
+}
+
+pub fn preferences_file_path() -> Option<PathBuf> {
+    preferences_path()
 }
 
 pub fn load_ui_preferences() -> UiPreferences {
@@ -233,8 +279,26 @@ pub fn load_ui_preferences() -> UiPreferences {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return UiPreferences::default();
     };
-    let mut prefs: UiPreferences = serde_json::from_str(&raw).unwrap_or_default();
-    prefs.terminal_font_size = prefs.terminal_font_size.clamp(10.0, 22.0);
+    normalize_preferences(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+fn normalize_preferences(mut prefs: UiPreferences) -> UiPreferences {
+    prefs.text_scale = clamp_text_scale(prefs.text_scale);
+    prefs.ui_scale = clamp_ui_scale(prefs.ui_scale);
+    prefs.terminal_font_size = if prefs.terminal_font_size.is_finite() {
+        prefs.terminal_font_size.clamp(10.0, 22.0)
+    } else {
+        13.5
+    };
+    if !prefs.last_dark_theme.is_dark() {
+        prefs.last_dark_theme = ThemeId::CockpitDark;
+    }
+    if prefs.last_light_theme.is_dark() {
+        prefs.last_light_theme = ThemeId::CockpitLight;
+    }
+    let resolved = prefs.resolved_theme();
+    prefs.theme = Some(resolved);
+    prefs.dark_mode = resolved.is_dark();
     prefs
 }
 
@@ -553,12 +617,35 @@ mod tests {
         assert_eq!(profiles[1].id, "ws:wss://ws1:9090");
 
         let prefs = UiPreferences {
-            dark_mode: false,
+            theme: Some(ThemeId::TokyoNight),
+            dark_mode: true,
+            last_dark_theme: ThemeId::TokyoNight,
+            last_light_theme: ThemeId::CatppuccinLatte,
             sidebar_open: false,
+            text_scale: 1.15,
+            ui_scale: 1.25,
             terminal_font_size: 16.0,
+            auto_check_updates: false,
         };
         let raw = serde_json::to_string(&prefs).unwrap();
         let decoded: UiPreferences = serde_json::from_str(&raw).unwrap();
         assert_eq!(decoded, prefs);
+
+        // Legacy `preferences.json` without `theme` migrates cleanly via `dark_mode`
+        let legacy_light: UiPreferences = normalize_preferences(
+            serde_json::from_str(r#"{"dark_mode":false,"sidebar_open":true,"terminal_font_size":15.0}"#).unwrap(),
+        );
+        assert_eq!(legacy_light.resolved_theme(), ThemeId::CockpitLight);
+        assert_eq!(legacy_light.text_scale, 1.0);
+        assert_eq!(legacy_light.ui_scale, 1.0);
+        assert!(legacy_light.auto_check_updates);
+
+        // Out-of-range scales are safely clamped
+        let clamped = normalize_preferences(
+            serde_json::from_str(r#"{"text_scale":5.0,"ui_scale":0.1,"terminal_font_size":99.0}"#).unwrap(),
+        );
+        assert_eq!(clamped.text_scale, 1.40);
+        assert_eq!(clamped.ui_scale, 0.75);
+        assert_eq!(clamped.terminal_font_size, 22.0);
     }
 }

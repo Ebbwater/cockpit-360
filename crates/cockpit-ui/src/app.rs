@@ -17,10 +17,13 @@ use crate::profiles::{
     save_sessions, save_ui_preferences, upsert_profile,
 };
 use crate::secrets;
-use crate::theme::{CockpitPalette, StatusTone, ThemeMode, apply_theme};
+use crate::settings::{SettingsInput, SettingsState, SettingsTab, render_settings_window};
+use crate::theme::{
+    CockpitPalette, StatusTone, ThemeId, apply_theme, clamp_text_scale, clamp_ui_scale,
+};
 use crate::updater::{
     AppUpdateStatus, CURRENT_VERSION, InstallTarget, cleanup_stale_old_binary,
-    detect_install_target, mac_curl_install_command, relaunch_current_app, releases_page_url,
+    detect_install_target, relaunch_current_app,
 };
 use crate::views;
 use crate::widgets::{
@@ -36,8 +39,13 @@ pub struct CockpitApp {
     event_rx: std_mpsc::Receiver<UiEvent>,
     repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
 
-    theme_mode: ThemeMode,
-    applied_theme_mode: Option<ThemeMode>,
+    theme_id: ThemeId,
+    last_dark_theme: ThemeId,
+    last_light_theme: ThemeId,
+    text_scale: f32,
+    ui_scale: f32,
+    pending_ui_scale: Option<f32>,
+    applied_style_key: Option<(ThemeId, u32)>,
     palette: CockpitPalette,
 
     sessions: Vec<HostSessionState>,
@@ -75,6 +83,7 @@ pub struct CockpitApp {
 
     // Global Search / Command Palette (Ctrl+K)
     show_command_palette: bool,
+    command_palette_bring_to_front: bool,
     command_query: String,
     sidebar_open: bool,
     terminal_font_size: f32,
@@ -84,8 +93,9 @@ pub struct CockpitApp {
     last_process_poll: Instant,
     terminal_focused: bool,
 
-    // App self-updater
-    show_update_dialog: bool,
+    // Settings & App self-updater
+    settings: SettingsState,
+    auto_check_updates: bool,
     app_update_status: AppUpdateStatus,
     install_target: InstallTarget,
 }
@@ -118,20 +128,34 @@ impl CockpitApp {
         } else {
             UiPreferences::default()
         };
-        let initial_theme = if prefs.dark_mode {
-            ThemeMode::Dark
+        let initial_theme = prefs.resolved_theme();
+        let last_dark_theme = if initial_theme.is_dark() {
+            initial_theme
         } else {
-            ThemeMode::Light
+            prefs.last_dark_theme
         };
+        let last_light_theme = if !initial_theme.is_dark() {
+            initial_theme
+        } else {
+            prefs.last_light_theme
+        };
+        let text_scale = clamp_text_scale(prefs.text_scale);
+        let ui_scale = clamp_ui_scale(prefs.ui_scale);
+        let auto_check_updates = prefs.auto_check_updates;
         let install_target = detect_install_target();
 
         let mut app = Self {
             cmd_tx,
             event_rx,
             repaint_ctx,
-            theme_mode: initial_theme,
-            applied_theme_mode: None,
-            palette: CockpitPalette::for_mode(initial_theme),
+            theme_id: initial_theme,
+            last_dark_theme,
+            last_light_theme,
+            text_scale,
+            ui_scale,
+            pending_ui_scale: Some(ui_scale),
+            applied_style_key: None,
+            palette: CockpitPalette::for_theme(initial_theme, text_scale),
             sessions: Vec::new(),
             active_session_id: None,
             next_session_id: 1,
@@ -159,19 +183,24 @@ impl CockpitApp {
             tailscale_error: None,
             draft_tailscale_user: String::new(),
             show_command_palette: false,
+            command_palette_bring_to_front: false,
             command_query: String::new(),
             sidebar_open: prefs.sidebar_open,
             terminal_font_size: prefs.terminal_font_size,
             last_overview_poll: Instant::now(),
             last_process_poll: Instant::now(),
             terminal_focused: false,
-            show_update_dialog: false,
+            settings: SettingsState::new(ui_scale),
+            auto_check_updates,
             app_update_status: AppUpdateStatus::Idle,
             install_target,
         };
 
         let _ = app.cmd_tx.send(UiCommand::DiscoverTailscale);
-        if !cfg!(test) && std::env::var_os("COCKPIT360_NO_UPDATE_CHECK").is_none() {
+        if app.auto_check_updates
+            && !cfg!(test)
+            && std::env::var_os("COCKPIT360_NO_UPDATE_CHECK").is_none()
+        {
             app.app_update_status = AppUpdateStatus::Checking;
             let _ = app
                 .cmd_tx
@@ -280,10 +309,58 @@ impl CockpitApp {
             return;
         }
         save_ui_preferences(&UiPreferences {
-            dark_mode: self.theme_mode == ThemeMode::Dark,
+            theme: Some(self.theme_id),
+            dark_mode: self.theme_id.is_dark(),
+            last_dark_theme: self.last_dark_theme,
+            last_light_theme: self.last_light_theme,
             sidebar_open: self.sidebar_open,
+            text_scale: self.text_scale,
+            ui_scale: self.ui_scale,
             terminal_font_size: self.terminal_font_size,
+            auto_check_updates: self.auto_check_updates,
         });
+    }
+
+    fn set_theme(&mut self, theme_id: ThemeId) {
+        self.theme_id = theme_id;
+        if theme_id.is_dark() {
+            self.last_dark_theme = theme_id;
+        } else {
+            self.last_light_theme = theme_id;
+        }
+        self.persist_preferences();
+    }
+
+    fn toggle_light_dark_theme(&mut self) {
+        let next = if self.theme_id.is_dark() {
+            self.theme_id
+                .paired_sibling()
+                .filter(|t| !t.is_dark())
+                .unwrap_or(self.last_light_theme)
+        } else {
+            self.theme_id
+                .paired_sibling()
+                .filter(|t| t.is_dark())
+                .unwrap_or(self.last_dark_theme)
+        };
+        self.set_theme(next);
+    }
+
+    fn open_settings(&mut self, tab: SettingsTab) {
+        self.settings.open_on(tab, self.ui_scale);
+    }
+
+    fn open_updates_in_settings(&mut self) {
+        self.open_settings(SettingsTab::Updates);
+        if matches!(
+            self.app_update_status,
+            AppUpdateStatus::Idle | AppUpdateStatus::Error(_)
+        ) {
+            self.app_update_status = AppUpdateStatus::Checking;
+            let _ = self
+                .cmd_tx
+                .send(UiCommand::CheckAppUpdate { manual: true });
+        }
     }
 
     fn load_profile_into_draft(&mut self, profile: &ConnectionProfile) {
@@ -1048,7 +1125,7 @@ impl CockpitApp {
         ctx.request_repaint_after(Duration::from_secs(2));
     }
 
-    fn render_top_bar(&mut self, ui: &mut egui::Ui) {
+    fn render_top_bar(&mut self, ui: &mut egui::Ui) -> egui::Rect {
         let mut toggle_drawer = false;
         let drawer_open = self
             .active_session_id
@@ -1059,7 +1136,7 @@ impl CockpitApp {
             .stroke(Stroke::new(1.0, self.palette.border))
             .inner_margin(Margin::symmetric(12, 7));
 
-        egui::Panel::top("top_host_switcher")
+        let top_resp = egui::Panel::top("top_host_switcher")
             .frame(masthead_frame)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -1075,9 +1152,9 @@ impl CockpitApp {
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("Cockpit 360")
-                            .size(16.0)
+                            .size(self.palette.pt(16.0))
                             .strong()
-                            .color(Color32::from_rgb(245, 247, 248)),
+                            .color(self.palette.masthead_text),
                     );
                     badge_chip(ui, &self.palette, "NATIVE", StatusTone::Accent);
                     ui.separator();
@@ -1095,7 +1172,7 @@ impl CockpitApp {
                             }
                         };
                         let tab_bg = if is_active {
-                            Color32::from_rgb(31, 41, 45)
+                            self.palette.masthead_surface
                         } else {
                             Color32::TRANSPARENT
                         };
@@ -1106,7 +1183,7 @@ impl CockpitApp {
                                 if is_active {
                                     self.palette.accent
                                 } else {
-                                    self.palette.border
+                                    self.palette.masthead_border
                                 },
                             ))
                             .corner_radius(6.0)
@@ -1123,8 +1200,7 @@ impl CockpitApp {
                                     if ui
                                         .selectable_label(
                                             is_active,
-                                            RichText::new(label)
-                                                .color(Color32::from_rgb(235, 240, 242)),
+                                            RichText::new(label).color(self.palette.masthead_text),
                                         )
                                         .clicked()
                                     {
@@ -1168,7 +1244,10 @@ impl CockpitApp {
                                 .iter()
                                 .any(|s| s.id == id && s.phase == ConnectionPhase::Connected)
                             && ui
-                                .selectable_label(drawer_open, "Drawer")
+                                .selectable_label(
+                                    drawer_open,
+                                    RichText::new("Drawer").color(self.palette.masthead_text),
+                                )
                                 .on_hover_text("Toggle dockable bottom terminal (Ctrl+`)")
                                 .clicked()
                         {
@@ -1185,34 +1264,36 @@ impl CockpitApp {
                             ),
                             _ => (
                                 format!("v{CURRENT_VERSION}"),
-                                Color32::from_rgb(175, 185, 192),
+                                self.palette.masthead_muted,
                             ),
                         };
                         if ui
                             .small_button(RichText::new(upd_label).color(upd_color).strong())
-                            .on_hover_text("Check for Cockpit 360 app updates")
+                            .on_hover_text("Open version & app updater in Settings")
                             .clicked()
                         {
-                            self.show_update_dialog = true;
-                            if matches!(
-                                self.app_update_status,
-                                AppUpdateStatus::Idle | AppUpdateStatus::Error(_)
-                            ) {
-                                self.app_update_status = AppUpdateStatus::Checking;
-                                let _ = self
-                                    .cmd_tx
-                                    .send(UiCommand::CheckAppUpdate { manual: true });
-                            }
+                            self.open_updates_in_settings();
                         }
 
-                        let theme_label = if self.theme_mode == ThemeMode::Dark {
+                        if ui
+                            .small_button("Settings")
+                            .on_hover_text("Open Cockpit 360 Settings (Ctrl+,)")
+                            .clicked()
+                        {
+                            self.open_settings(SettingsTab::Themes);
+                        }
+
+                        let theme_label = if self.theme_id.is_dark() {
                             "Light Theme"
                         } else {
                             "Dark Theme"
                         };
-                        if ui.small_button(theme_label).clicked() {
-                            self.theme_mode = self.theme_mode.toggle();
-                            self.persist_preferences();
+                        if ui
+                            .small_button(theme_label)
+                            .on_hover_text("Switch between Dark and Light theme")
+                            .clicked()
+                        {
+                            self.toggle_light_dark_theme();
                         }
 
                         if ui
@@ -1221,6 +1302,7 @@ impl CockpitApp {
                             .clicked()
                         {
                             self.show_command_palette = true;
+                            self.command_palette_bring_to_front = true;
                             self.command_query.clear();
                         }
 
@@ -1272,6 +1354,12 @@ impl CockpitApp {
         if toggle_drawer {
             self.toggle_terminal_drawer();
         }
+
+        let vp = ui.ctx().viewport_rect();
+        egui::Rect::from_min_max(
+            egui::pos2(vp.left(), top_resp.response.rect.bottom()),
+            vp.max,
+        )
     }
 
     fn toggle_terminal_drawer(&mut self) {
@@ -1302,7 +1390,7 @@ impl CockpitApp {
         }
     }
 
-    fn render_connect_modal(&mut self, ctx: &egui::Context) {
+    fn render_connect_modal(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
         let mut open = self.show_connect_dialog;
         let mut trigger_connect: Option<(ConnectionProfile, Option<String>, bool)> = None;
         let mut save_only_profile: Option<(ConnectionProfile, Option<String>)> = None;
@@ -1310,9 +1398,13 @@ impl CockpitApp {
         let mut cancel_edit = false;
         let mut delete_profile_id: Option<String> = None;
 
-        let vp = ctx.viewport_rect();
-        let max_w = (vp.width() - 28.0).max(300.0);
-        let max_h = (vp.height() - 36.0).max(260.0);
+        let safe_bounds = if bounds.height() >= 240.0 {
+            bounds
+        } else {
+            ctx.viewport_rect()
+        };
+        let max_w = (safe_bounds.width() - 20.0).max(300.0);
+        let max_h = (safe_bounds.height() - 16.0).max(220.0);
         let def_w = 760.0f32.min(max_w);
         let def_h = 500.0f32.min(max_h);
 
@@ -1321,10 +1413,10 @@ impl CockpitApp {
             .collapsible(false)
             .resizable(true)
             .default_size([def_w, def_h])
-            .default_pos(vp.center() - Vec2::new(def_w * 0.5, def_h * 0.5))
-            .min_size([640.0f32.min(max_w), 420.0f32.min(max_h)])
+            .default_pos(safe_bounds.center() - Vec2::new(def_w * 0.5, def_h * 0.5))
+            .min_size([640.0f32.min(max_w), 340.0f32.min(max_h)])
             .max_size([max_w, max_h])
-            .constrain_to(vp.shrink(8.0))
+            .constrain_to(safe_bounds.shrink(6.0))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("connect_modal_outer")
@@ -2094,41 +2186,45 @@ impl CockpitApp {
         }
     }
 
-    fn render_command_palette(&mut self, ctx: &egui::Context) {
+    fn render_command_palette(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
         if !self.show_command_palette {
             return;
         }
-        let Some(id) = self.active_session_id else {
-            self.show_command_palette = false;
-            return;
-        };
 
         enum PaletteJump {
             Tab(ViewTab),
             Unit(String, String),
             Plugin(String),
+            OpenSettings,
             CheckAppUpdate,
         }
 
         let mut open = true;
         let mut jump: Option<PaletteJump> = None;
 
-        let vp = ctx.viewport_rect();
-        let pal_w = 480.0f32.min((vp.width() - 32.0).max(280.0));
-        let pal_max_h = (vp.height() - 80.0).max(200.0);
-        egui::Window::new("Quick Jump (Ctrl+K)")
+        let safe_bounds = if bounds.height() >= 200.0 {
+            bounds
+        } else {
+            ctx.viewport_rect()
+        };
+        let pal_w = 480.0f32.min((safe_bounds.width() - 24.0).max(280.0));
+        let pal_max_h = (safe_bounds.height() - 24.0).max(180.0);
+        let win_resp = egui::Window::new("Quick Jump (Ctrl+K)")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(pal_w)
             .max_size([pal_w, pal_max_h])
-            .constrain_to(vp.shrink(8.0))
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 48.0f32.min((vp.height() * 0.1).max(16.0))])
+            .constrain_to(safe_bounds.shrink(6.0))
+            .default_pos(egui::pos2(
+                safe_bounds.center().x - pal_w * 0.5,
+                safe_bounds.top() + 14.0,
+            ))
             .show(ctx, |ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.command_query)
                         .desired_width(f32::INFINITY)
-                        .hint_text("Jump to page, systemd unit, or plugin..."),
+                        .hint_text("Jump to page, systemd unit, plugin, or setting..."),
                 );
                 resp.request_focus();
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -2141,6 +2237,15 @@ impl CockpitApp {
                     .id_salt("cmd_palette_scroll")
                     .max_height(320.0)
                     .show(ui, |ui| {
+                        if (needle.is_empty()
+                            || "open settings themes scale".contains(&needle)
+                            || "settings".contains(&needle))
+                            && ui
+                                .selectable_label(false, "[App] Open Settings (Themes, Scale & Updates)")
+                                .clicked()
+                        {
+                            jump = Some(PaletteJump::OpenSettings);
+                        }
                         if (needle.is_empty() || "check cockpit 360 updates".contains(&needle))
                             && ui
                                 .selectable_label(false, "[App] Check for Cockpit 360 Updates")
@@ -2149,59 +2254,61 @@ impl CockpitApp {
                             jump = Some(PaletteJump::CheckAppUpdate);
                         }
 
-                        for tab in ViewTab::ALL {
-                            if (needle.is_empty()
-                                || tab.title().to_ascii_lowercase().contains(&needle))
-                                && ui
-                                    .selectable_label(false, format!("[Page] {}", tab.title()))
-                                    .clicked()
-                            {
-                                jump = Some(PaletteJump::Tab(tab));
-                            }
-                        }
-
-                        if let Some(s) = self.sessions.iter().find(|s| s.id == id) {
-                            for p in &s.plugins {
-                                if p.kind == PluginKind::CoreBuiltIn {
-                                    continue;
-                                }
+                        if let Some(id) = self.active_session_id {
+                            for tab in ViewTab::ALL {
                                 if (needle.is_empty()
-                                    || p.id.to_ascii_lowercase().contains(&needle)
-                                    || p.label.to_ascii_lowercase().contains(&needle))
+                                    || tab.title().to_ascii_lowercase().contains(&needle))
                                     && ui
-                                        .selectable_label(
-                                            false,
-                                            format!(
-                                                "[Plugin · {}] {} ({})",
-                                                p.kind.badge(),
-                                                p.label,
-                                                p.id
-                                            ),
-                                        )
+                                        .selectable_label(false, format!("[Page] {}", tab.title()))
                                         .clicked()
                                 {
-                                    jump = Some(PaletteJump::Plugin(p.id.clone()));
+                                    jump = Some(PaletteJump::Tab(tab));
                                 }
                             }
 
-                            if !needle.is_empty() {
-                                for u in s
-                                    .units
-                                    .iter()
-                                    .filter(|u| u.name.to_ascii_lowercase().contains(&needle))
-                                    .take(15)
-                                {
-                                    if ui
-                                        .selectable_label(
-                                            false,
-                                            format!("[Unit · {}] {}", u.sub_state, u.name),
-                                        )
-                                        .clicked()
+                            if let Some(s) = self.sessions.iter().find(|s| s.id == id) {
+                                for p in &s.plugins {
+                                    if p.kind == PluginKind::CoreBuiltIn {
+                                        continue;
+                                    }
+                                    if (needle.is_empty()
+                                        || p.id.to_ascii_lowercase().contains(&needle)
+                                        || p.label.to_ascii_lowercase().contains(&needle))
+                                        && ui
+                                            .selectable_label(
+                                                false,
+                                                format!(
+                                                    "[Plugin · {}] {} ({})",
+                                                    p.kind.badge(),
+                                                    p.label,
+                                                    p.id
+                                                ),
+                                            )
+                                            .clicked()
                                     {
-                                        jump = Some(PaletteJump::Unit(
-                                            u.name.clone(),
-                                            u.unit_path.clone(),
-                                        ));
+                                        jump = Some(PaletteJump::Plugin(p.id.clone()));
+                                    }
+                                }
+
+                                if !needle.is_empty() {
+                                    for u in s
+                                        .units
+                                        .iter()
+                                        .filter(|u| u.name.to_ascii_lowercase().contains(&needle))
+                                        .take(15)
+                                    {
+                                        if ui
+                                            .selectable_label(
+                                                false,
+                                                format!("[Unit · {}] {}", u.sub_state, u.name),
+                                            )
+                                            .clicked()
+                                        {
+                                            jump = Some(PaletteJump::Unit(
+                                                u.name.clone(),
+                                                u.unit_path.clone(),
+                                            ));
+                                        }
                                     }
                                 }
                             }
@@ -2209,36 +2316,47 @@ impl CockpitApp {
                     });
             });
 
+        if self.command_palette_bring_to_front {
+            if let Some(ref inner) = win_resp {
+                ctx.move_to_top(inner.response.layer_id);
+            }
+            self.command_palette_bring_to_front = false;
+        }
+
         if !open {
             self.show_command_palette = false;
         }
         if let Some(j) = jump {
             self.show_command_palette = false;
             match j {
-                PaletteJump::Tab(tab) => self.switch_tab(id, tab),
-                PaletteJump::Unit(name, path) => {
-                    if let Some(s) = self.find_session_mut(id) {
-                        s.selected_unit = Some(name.clone());
+                PaletteJump::Tab(tab) => {
+                    if let Some(id) = self.active_session_id {
+                        self.switch_tab(id, tab);
                     }
-                    self.switch_tab(id, ViewTab::Systemd);
-                    let _ = self.cmd_tx.send(UiCommand::SelectSystemdUnit {
-                        session_id: id,
-                        unit_name: name,
-                        unit_path: path,
-                    });
                 }
-                PaletteJump::Plugin(pkg) => self.open_plugin_tab(id, pkg),
-                PaletteJump::CheckAppUpdate => {
-                    self.show_update_dialog = true;
-                    if !matches!(
-                        self.app_update_status,
-                        AppUpdateStatus::Checking | AppUpdateStatus::Downloading { .. }
-                    ) {
-                        self.app_update_status = AppUpdateStatus::Checking;
-                        let _ = self
-                            .cmd_tx
-                            .send(UiCommand::CheckAppUpdate { manual: true });
+                PaletteJump::Unit(name, path) => {
+                    if let Some(id) = self.active_session_id {
+                        if let Some(s) = self.find_session_mut(id) {
+                            s.selected_unit = Some(name.clone());
+                        }
+                        self.switch_tab(id, ViewTab::Systemd);
+                        let _ = self.cmd_tx.send(UiCommand::SelectSystemdUnit {
+                            session_id: id,
+                            unit_name: name,
+                            unit_path: path,
+                        });
                     }
+                }
+                PaletteJump::Plugin(pkg) => {
+                    if let Some(id) = self.active_session_id {
+                        self.open_plugin_tab(id, pkg);
+                    }
+                }
+                PaletteJump::OpenSettings => {
+                    self.open_settings(SettingsTab::Themes);
+                }
+                PaletteJump::CheckAppUpdate => {
+                    self.open_updates_in_settings();
                 }
             }
         }
@@ -2906,10 +3024,32 @@ impl CockpitApp {
 impl eframe::App for CockpitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.applied_theme_mode != Some(self.theme_mode) {
-            self.palette = apply_theme(&ctx, self.theme_mode);
-            self.applied_theme_mode = Some(self.theme_mode);
+        let style_key = (self.theme_id, self.text_scale.to_bits());
+        if self.applied_style_key != Some(style_key) {
+            self.palette = apply_theme(&ctx, self.theme_id, self.text_scale);
+            self.applied_style_key = Some(style_key);
         }
+
+        if let Some(target_scale) = self.pending_ui_scale {
+            if (ctx.zoom_factor() - target_scale).abs() > 0.001 {
+                ctx.set_zoom_factor(target_scale);
+            } else {
+                self.pending_ui_scale = None;
+            }
+        } else {
+            let live_zoom = ctx.zoom_factor();
+            if (live_zoom - self.ui_scale).abs() > 0.005 {
+                let clamped = clamp_ui_scale((live_zoom * 20.0).round() / 20.0);
+                self.ui_scale = clamped;
+                self.settings.draft_ui_scale = clamped;
+                if (live_zoom - clamped).abs() > 0.005 {
+                    self.pending_ui_scale = Some(clamped);
+                    ctx.set_zoom_factor(clamped);
+                }
+                self.persist_preferences();
+            }
+        }
+
         if let Ok(mut guard) = self.repaint_ctx.lock()
             && guard.is_none()
         {
@@ -2918,7 +3058,15 @@ impl eframe::App for CockpitApp {
 
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::K)) {
             self.show_command_palette = !self.show_command_palette;
+            self.command_palette_bring_to_front = self.show_command_palette;
             self.command_query.clear();
+        }
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Comma)) {
+            if self.settings.open {
+                self.settings.open = false;
+            } else {
+                self.open_settings(self.settings.active_tab);
+            }
         }
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Backtick)) {
             self.toggle_terminal_drawer();
@@ -2927,194 +3075,126 @@ impl eframe::App for CockpitApp {
         self.drain_events();
         self.poll_active_host(&ctx);
 
-        self.render_top_bar(ui);
+        let below_masthead = self.render_top_bar(ui);
         self.render_active_session(ui);
         if self.show_connect_dialog {
-            self.render_connect_modal(&ctx);
+            self.render_connect_modal(&ctx, below_masthead);
         }
         self.render_auth_modal(&ctx);
         self.render_confirm_modal(&ctx);
-        self.render_command_palette(&ctx);
-        self.render_app_update_modal(&ctx);
+        self.render_command_palette(&ctx, below_masthead);
+        self.render_settings_modal(&ctx, below_masthead);
     }
 }
 
 impl CockpitApp {
-    fn render_app_update_modal(&mut self, ctx: &egui::Context) {
-        if !self.show_update_dialog {
-            return;
+    fn render_settings_modal(&mut self, ctx: &egui::Context, bounds: egui::Rect) {
+        let actions = render_settings_window(
+            ctx,
+            bounds,
+            &mut self.settings,
+            SettingsInput {
+                palette: &self.palette,
+                theme_id: self.theme_id,
+                text_scale: self.text_scale,
+                ui_scale: self.ui_scale,
+                terminal_font_size: self.terminal_font_size,
+                sidebar_open: self.sidebar_open,
+                restore_on_startup: self.restore_on_startup,
+                auto_check_updates: self.auto_check_updates,
+                install_target: &self.install_target,
+                app_update_status: &self.app_update_status,
+            },
+        );
+
+        let mut prefs_dirty = false;
+        if let Some(theme_id) = actions.new_theme {
+            self.theme_id = theme_id;
+            if theme_id.is_dark() {
+                self.last_dark_theme = theme_id;
+            } else {
+                self.last_light_theme = theme_id;
+            }
+            prefs_dirty = true;
+        }
+        if let Some(ts) = actions.new_text_scale {
+            self.text_scale = clamp_text_scale(ts);
+            prefs_dirty = true;
+        }
+        if let Some(us) = actions.new_ui_scale {
+            let clamped = clamp_ui_scale(us);
+            self.ui_scale = clamped;
+            self.pending_ui_scale = Some(clamped);
+            ctx.set_zoom_factor(clamped);
+            prefs_dirty = true;
+        }
+        if let Some(term_sz) = actions.new_terminal_font_size {
+            let clamped = term_sz.clamp(10.0, 22.0);
+            self.terminal_font_size = clamped;
+            for s in &mut self.sessions {
+                s.terminal_font_size = clamped;
+            }
+            prefs_dirty = true;
+        }
+        if let Some(sidebar) = actions.new_sidebar_open {
+            self.sidebar_open = sidebar;
+            prefs_dirty = true;
+        }
+        if let Some(restore) = actions.new_restore_on_startup {
+            self.restore_on_startup = restore;
+            self.persist_open_sessions();
+        }
+        if let Some(auto_upd) = actions.new_auto_check_updates {
+            self.auto_check_updates = auto_upd;
+            prefs_dirty = true;
+        }
+        if actions.reset_appearance {
+            self.theme_id = ThemeId::CockpitDark;
+            self.last_dark_theme = ThemeId::CockpitDark;
+            self.last_light_theme = ThemeId::CockpitLight;
+            self.text_scale = 1.0;
+            self.ui_scale = 1.0;
+            self.settings.draft_ui_scale = 1.0;
+            self.pending_ui_scale = Some(1.0);
+            ctx.set_zoom_factor(1.0);
+            self.terminal_font_size = 13.5;
+            for s in &mut self.sessions {
+                s.terminal_font_size = 13.5;
+            }
+            prefs_dirty = true;
+        }
+        if prefs_dirty {
+            self.persist_preferences();
         }
 
-        let mut open = true;
-        let vp = ctx.viewport_rect();
-        let w = 480.0f32.min((vp.width() - 32.0).max(290.0));
-        let max_h = (vp.height() - 48.0).max(240.0);
-
-        egui::Window::new("Cockpit 360 Updates")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(w)
-            .max_size([w, max_h])
-            .constrain_to(vp.shrink(8.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(format!("Current version: v{CURRENT_VERSION}"));
-                    badge_chip(
-                        ui,
-                        &self.palette,
-                        self.install_target.label(),
-                        StatusTone::Neutral,
-                    );
-                });
-                ui.add_space(6.0);
-                paint_hairline(ui, self.palette.border);
-                ui.add_space(8.0);
-
-                match &self.app_update_status.clone() {
-                    AppUpdateStatus::Idle => {
-                        ui.label("Click Check Now to query GitHub Releases for a newer version.");
-                    }
-                    AppUpdateStatus::Checking => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Checking GitHub Releases...");
-                        });
-                    }
-                    AppUpdateStatus::UpToDate { checked_version } => {
-                        ui.colored_label(
-                            self.palette.success,
-                            format!("Cockpit 360 is up to date (latest release: v{checked_version})."),
-                        );
-                    }
-                    AppUpdateStatus::Available(rel) => {
-                        ui.colored_label(
-                            self.palette.accent,
-                            format!("Update available: v{} (installed: v{CURRENT_VERSION})", rel.version),
-                        );
-                        if !rel.notes.trim().is_empty() {
-                            ui.add_space(6.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt("app_update_notes")
-                                .max_height(150.0)
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(rel.notes.trim())
-                                                .small()
-                                                .color(self.palette.text_secondary),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                        }
-                        ui.add_space(8.0);
-                        match &self.install_target {
-                            InstallTarget::MicrosoftStoreManaged => {
-                                ui.label("This copy is managed by the Microsoft Store and updates automatically through the Store.");
-                            }
-                            InstallTarget::ManualOnly { reason } => {
-                                ui.colored_label(self.palette.warning, reason);
-                            }
-                            _ => {}
-                        }
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if self.install_target.can_self_update()
-                                && rel.asset_url.is_some()
-                                && primary_button(
-                                    ui,
-                                    &self.palette,
-                                    &format!("Download & Install v{}", rel.version),
-                                )
-                                .clicked()
-                            {
-                                self.app_update_status = AppUpdateStatus::Downloading {
-                                    version: rel.version.clone(),
-                                };
-                                let _ = self.cmd_tx.send(UiCommand::InstallAppUpdate {
-                                    release: Box::new(rel.clone()),
-                                });
-                            }
-                            let url = if rel.html_url.is_empty() {
-                                releases_page_url()
-                            } else {
-                                rel.html_url.clone()
-                            };
-                            if ui.button("Open Release Page").clicked() {
-                                let _ = crate::plugins::open_url_in_browser(&url, false);
-                            }
-                            if cfg!(target_os = "macos") && ui.button("Copy curl Command").clicked() {
-                                ui.ctx().copy_text(mac_curl_install_command());
-                            }
-                        });
-                    }
-                    AppUpdateStatus::Downloading { version } => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(format!(
-                                "Downloading, verifying SHA-256, and installing v{version}..."
-                            ));
-                        });
-                    }
-                    AppUpdateStatus::Installed { version, .. } => {
-                        ui.colored_label(
-                            self.palette.success,
-                            format!("Installed Cockpit 360 v{version}. Restart to use the new version."),
-                        );
-                        ui.add_space(8.0);
-                        if primary_button(ui, &self.palette, "Restart Cockpit 360").clicked() {
-                            match relaunch_current_app() {
-                                Ok(()) => {
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                }
-                                Err(err) => {
-                                    self.app_update_status = AppUpdateStatus::Error(err);
-                                }
-                            }
-                        }
-                    }
-                    AppUpdateStatus::Error(err) => {
-                        ui.add(
-                            egui::Label::new(RichText::new(err).color(self.palette.danger)).wrap(),
-                        );
-                        if cfg!(target_os = "macos") {
-                            ui.add_space(6.0);
-                            if ui.button("Copy curl Update Command").clicked() {
-                                ui.ctx().copy_text(mac_curl_install_command());
-                            }
-                        }
-                    }
-                }
-
-                ui.add_space(10.0);
-                paint_hairline(ui, self.palette.border);
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let busy = matches!(
-                        self.app_update_status,
-                        AppUpdateStatus::Checking | AppUpdateStatus::Downloading { .. }
-                    );
-                    if !busy && ui.button("Check Now").clicked() {
-                        self.app_update_status = AppUpdateStatus::Checking;
-                        let _ = self
-                            .cmd_tx
-                            .send(UiCommand::CheckAppUpdate { manual: true });
-                    }
-                    if ui.button("Releases Page").clicked() {
-                        let _ = crate::plugins::open_url_in_browser(&releases_page_url(), false);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            self.show_update_dialog = false;
-                        }
-                    });
-                });
+        if actions.check_updates_now
+            && !matches!(
+                self.app_update_status,
+                AppUpdateStatus::Checking | AppUpdateStatus::Downloading { .. }
+            )
+        {
+            self.app_update_status = AppUpdateStatus::Checking;
+            let _ = self
+                .cmd_tx
+                .send(UiCommand::CheckAppUpdate { manual: true });
+        }
+        if let Some(rel) = actions.install_update {
+            self.app_update_status = AppUpdateStatus::Downloading {
+                version: rel.version.clone(),
+            };
+            let _ = self.cmd_tx.send(UiCommand::InstallAppUpdate {
+                release: Box::new(rel),
             });
-
-        if !open {
-            self.show_update_dialog = false;
+        }
+        if actions.relaunch_app {
+            match relaunch_current_app() {
+                Ok(()) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(err) => {
+                    self.app_update_status = AppUpdateStatus::Error(err);
+                }
+            }
         }
     }
 }
@@ -3175,7 +3255,7 @@ fn nav_rail_item(
                 }
                 draw_nav_icon(ui, icon, icon_color);
                 let avail_text_w = ui.available_width().max(1.0);
-                let rt = RichText::new(label).size(13.0).color(text_color);
+                let rt = RichText::new(label).size(palette.pt(13.0)).color(text_color);
                 let rt = if active { rt.strong() } else { rt };
                 let galley = egui::WidgetText::from(rt).into_galley(
                     ui,
@@ -3280,7 +3360,7 @@ fn nav_rail_plugin_link(
                 |ui| {
                     ui.add_space(10.0);
                     let avail_text_w = ui.available_width().max(1.0);
-                    let rt = RichText::new(label).size(12.5).color(text_color);
+                    let rt = RichText::new(label).size(palette.pt(12.5)).color(text_color);
                     let galley = egui::WidgetText::from(rt).into_galley(
                         ui,
                         Some(egui::TextWrapMode::Truncate),

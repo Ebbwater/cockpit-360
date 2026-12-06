@@ -259,7 +259,7 @@ pub fn render_systemd(
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(&unit.description)
-                                                        .size(11.5)
+                                                        .size(palette.pt(11.5))
                                                         .color(palette.text_secondary),
                                                 )
                                                 .wrap(),
@@ -322,7 +322,7 @@ pub fn render_systemd(
                         {
                             ui.label(
                                 RichText::new(&d.description)
-                                    .size(12.5)
+                                    .size(palette.pt(12.5))
                                     .color(palette.text_secondary),
                             );
                             ui.add_space(6.0);
@@ -467,11 +467,12 @@ pub fn render_systemd(
                                             ui.horizontal_wrapped(|ui| {
                                                 ui.monospace(
                                                     RichText::new(&e.timestamp_display)
-                                                        .size(11.0)
+                                                        .size(palette.pt(11.0))
                                                         .color(palette.text_muted),
                                                 );
                                                 ui.monospace(
-                                                    RichText::new(&e.message).size(11.5),
+                                                    RichText::new(&e.message)
+                                                        .size(palette.pt(11.5)),
                                                 );
                                             });
                                         }

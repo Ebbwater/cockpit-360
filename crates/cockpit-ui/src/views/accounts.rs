@@ -296,7 +296,7 @@ pub fn render_accounts(
                                                     egui::Label::new(
                                                         RichText::new(preview)
                                                             .monospace()
-                                                            .size(11.5),
+                                                            .size(palette.pt(11.5)),
                                                     )
                                                     .truncate(),
                                                 )

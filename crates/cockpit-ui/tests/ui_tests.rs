@@ -645,3 +645,117 @@ fn network_storage_files_and_dockable_multitab_terminal_work() {
             .is_some()
     );
 }
+
+#[test]
+fn settings_panel_switches_themes_text_size_app_scale_and_updates() {
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1240.0, 820.0))
+        .build_eframe(|_| CockpitApp::new_without_restore(None));
+
+    harness.run_steps(2);
+    harness.get_by_label("Settings").click();
+    harness.run_steps(2);
+
+    assert!(harness.query_by_label("Cockpit 360 Settings").is_some());
+    assert!(harness.query_by_label("Theme Catalog").is_some());
+    assert!(harness.query_by_label("Catppuccin Mocha").is_some());
+    assert!(harness.query_by_label("Tokyo Night").is_some());
+    assert!(harness.query_by_label("Vesper").is_some());
+
+    // Filter to Light themes and back to All
+    harness.get_by_label("Light").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Catppuccin Latte").is_some());
+    assert!(harness.query_by_label("Solarized Light").is_some());
+    assert!(harness.query_by_label("Tokyo Night").is_none());
+
+    harness.get_by_label("All").click();
+    harness.run_steps(2);
+
+    // Select a herdr-cli-inspired dark theme (Tokyo Night) and verify paired light toggle
+    harness.get_by_label("Tokyo Night").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_all_by_label_contains("Theme: Tokyo Night")
+            .next()
+            .is_some()
+    );
+    harness.get_by_label("Light Theme").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Dark Theme").is_some());
+    assert!(
+        harness
+            .query_all_by_label_contains("Theme: Tokyo Night Day")
+            .next()
+            .is_some()
+    );
+
+    // Switch to Text & Scale tab and adjust Text Size + Overall App Scale
+    harness.get_by_label("Text & Scale").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Text Size & App Scale").is_some());
+
+    harness.get_by_label("Large (115%)").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("115% (15.5px body)").is_some());
+
+    harness.get_by_label("125%").click();
+    harness.run_steps(3);
+    assert!((harness.ctx.zoom_factor() - 1.25).abs() < 0.01);
+    assert!(
+        harness
+            .query_all_by_label_contains("Scale 125%")
+            .next()
+            .is_some()
+    );
+
+    // Workspace tab: verify preferences and Reset Appearance to Defaults
+    harness.get_by_label("Workspace").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Show navigation sidebar").is_some());
+    assert!(harness.query_by_label("Reset Appearance to Defaults").is_some());
+    harness.get_by_label("Reset Appearance to Defaults").click();
+    harness.run_steps(3);
+    assert!((harness.ctx.zoom_factor() - 1.0).abs() < 0.01);
+    assert!(
+        harness
+            .query_all_by_label_contains("Theme: Cockpit Dark · Text 100% · Scale 100%")
+            .next()
+            .is_some()
+    );
+
+    // Version & Updates tab
+    harness.get_by_label("Version & Updates").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Version & Build").is_some());
+    assert!(harness.query_by_label("Cockpit 360 Updates").is_some());
+    assert!(harness.query_by_label("Copy Version Info").is_some());
+    assert!(harness.query_by_label("Releases Page").is_some());
+
+    harness.get_by_label("Done").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Cockpit 360 Settings").is_none());
+}
+
+#[test]
+fn settings_accessible_on_compact_window_and_via_quick_jump() {
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(580.0, 440.0))
+        .build_eframe(|_| CockpitApp::new_without_restore(None));
+
+    harness.run_steps(2);
+    harness.get_by_label("Search (Ctrl+K)").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Quick Jump (Ctrl+K)").is_some());
+    harness
+        .get_by_label("[App] Open Settings (Themes, Scale & Updates)")
+        .click();
+    harness.run_steps(2);
+
+    let settings_rect = harness.get_by_label("Cockpit 360 Settings").rect();
+    assert!(
+        settings_rect.max.x <= 580.0 && settings_rect.max.y <= 440.0,
+        "expected Settings modal constrained within 580x440 viewport: {settings_rect:?}"
+    );
+}
