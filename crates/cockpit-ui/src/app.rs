@@ -23,7 +23,7 @@ use crate::updater::{
 };
 use crate::views;
 use crate::widgets::{
-    SplitConfig, badge_chip, card_frame, danger_button, draw_driftmark_logo, draw_nav_icon,
+    SplitConfig, badge_chip, card_frame, danger_button, draw_cockpit360_logo, draw_nav_icon,
     draw_status_dot, paint_hairline, primary_button, responsive_split, sidebar_toggle_button,
 };
 
@@ -916,8 +916,8 @@ impl CockpitApp {
                         self.sidebar_open = !self.sidebar_open;
                     }
 
-                    // Brand mark (Driftmark + two-tone Cockpit 360)
-                    draw_driftmark_logo(ui, 22.0);
+                    // Brand mark (Cockpit 360 orbital icon + title)
+                    draw_cockpit360_logo(ui, 22.0);
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("Cockpit 360")
@@ -1944,7 +1944,7 @@ impl CockpitApp {
                 ui.centered_and_justified(|ui| {
                     card_frame(&self.palette).show(ui, |ui| {
                         ui.vertical_centered(|ui| {
-                            draw_driftmark_logo(ui, 44.0);
+                            draw_cockpit360_logo(ui, 44.0);
                             ui.add_space(10.0);
                             ui.heading("No active Cockpit session");
                             ui.label(

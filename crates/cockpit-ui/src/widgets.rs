@@ -23,6 +23,66 @@ pub enum NavIcon {
     Plugins,
 }
 
+/// Draws the Cockpit 360 orbital dial vector logo (matching the application icon).
+pub fn draw_cockpit360_logo(ui: &mut Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter();
+    let center = rect.center();
+
+    // Rounded dark slate tile with subtle teal rim matching `deploy/mac/icon_gen.py`
+    let tile_rect = Rect::from_center_size(center, Vec2::splat(size * 0.92));
+    p.rect(
+        tile_rect,
+        size * 0.22,
+        Color32::from_rgb(23, 28, 33),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(59, 196, 182, 92)),
+        StrokeKind::Inside,
+    );
+
+    let add_arc = |radius: f32, start_ang: f32, end_ang: f32, stroke: Stroke| {
+        const STEPS: usize = 28;
+        let pts: Vec<Pos2> = (0..=STEPS)
+            .map(|i| {
+                let t = i as f32 / STEPS as f32;
+                let a = start_ang + (end_ang - start_ang) * t;
+                Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin())
+            })
+            .collect();
+        p.add(Shape::line(pts, stroke));
+    };
+
+    let pi = std::f32::consts::PI;
+    // Outer teal 360 orbital arc
+    let outer_c = -pi * 0.25;
+    let outer_span = pi * 0.72;
+    add_arc(
+        size * 0.31,
+        outer_c - outer_span,
+        outer_c + outer_span,
+        Stroke::new((size * 0.088).max(1.8), Color32::from_rgb(59, 196, 182)),
+    );
+
+    // Inner frost-white orbital arc
+    let mid_c = pi * 0.75;
+    let mid_span = pi * 0.62;
+    add_arc(
+        size * 0.195,
+        mid_c - mid_span,
+        mid_c + mid_span,
+        Stroke::new(
+            (size * 0.074).max(1.5),
+            Color32::from_rgba_unmultiplied(240, 245, 248, 238),
+        ),
+    );
+
+    // Central teal core dot
+    p.circle_filled(
+        center,
+        (size * 0.076).max(1.8),
+        Color32::from_rgb(59, 196, 182),
+    );
+}
+
 /// Draws the Ebbwater/Cockpit360 twin-parallelogram Driftmark vector logo.
 pub fn draw_driftmark_logo(ui: &mut Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
