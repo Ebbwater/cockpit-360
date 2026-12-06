@@ -448,3 +448,69 @@ fn responsive_split_module_views_adapt_on_resize() {
         "expected File Editor positioned in right split pane when expanded: {editor_wide:?}"
     );
 }
+
+#[test]
+fn masthead_nav_toggle_icon_and_nav_shortening_work() {
+    if std::process::Command::new("cockpit-bridge")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_err()
+    {
+        return;
+    }
+
+    // Start at 820px wide so default_sidebar_w = 164.0 (< 160px inner -> compact shortened labels)
+    let target = parse_target_uri("local://?view=overview").unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(820.0, 620.0))
+        .build_eframe(move |_| CockpitApp::new_without_restore(Some(target)));
+
+    let start = Instant::now();
+    let mut loaded = false;
+    while start.elapsed() < Duration::from_secs(12) {
+        harness.run_steps(1);
+        if harness.query_by_label("System Overview").is_some()
+            && harness.query_by_label("Logs").is_some()
+        {
+            loaded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        loaded,
+        "expected compact nav rail to shorten 'Journal Logs' to 'Logs' at 164px sidebar width"
+    );
+
+    // Verify all nav items stay strictly within the 164px sidebar bounds
+    let logs_rect = harness.get_by_label("Logs").rect();
+    let overview_rect = harness.get_by_label("Overview").rect();
+    assert!(
+        logs_rect.max.x <= 165.0 && overview_rect.max.x <= 165.0,
+        "expected nav items contained in narrow sidebar: logs={logs_rect:?}, overview={overview_rect:?}"
+    );
+
+    // Verify the masthead sidebar toggle icon button is visible in Dark & Light themes and toggles sidebar
+    let hide_rect = harness.get_by_label("Hide Nav").rect();
+    assert!(
+        hide_rect.width() >= 24.0 && hide_rect.height() >= 20.0 && hide_rect.max.y <= 60.0,
+        "expected masthead sidebar icon button visible: {hide_rect:?}"
+    );
+    harness.get_by_label("Hide Nav").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Show Nav").is_some());
+
+    // Switch to Light theme while collapsed and verify Show Nav -> Hide Nav remains present
+    harness.get_by_label("Light Theme").click();
+    harness.run_steps(2);
+    let show_rect = harness.get_by_label("Show Nav").rect();
+    assert!(
+        show_rect.width() >= 24.0 && show_rect.height() >= 20.0,
+        "expected Show Nav icon button visible in Light Theme: {show_rect:?}"
+    );
+    harness.get_by_label("Show Nav").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hide Nav").is_some());
+}

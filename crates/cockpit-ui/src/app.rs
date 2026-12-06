@@ -24,7 +24,7 @@ use crate::updater::{
 use crate::views;
 use crate::widgets::{
     SplitConfig, badge_chip, card_frame, danger_button, draw_driftmark_logo, draw_nav_icon,
-    draw_status_dot, paint_hairline, primary_button, responsive_split,
+    draw_status_dot, paint_hairline, primary_button, responsive_split, sidebar_toggle_button,
 };
 
 const MAX_METRIC_SAMPLES: usize = 120;
@@ -910,19 +910,10 @@ impl CockpitApp {
             .frame(masthead_frame)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if self.active_session_id.is_some() {
-                        let nav_lbl = if self.sidebar_open {
-                            "Hide Nav"
-                        } else {
-                            "Show Nav"
-                        };
-                        if ui
-                            .small_button(nav_lbl)
-                            .on_hover_text("Toggle navigation sidebar")
-                            .clicked()
-                        {
-                            self.sidebar_open = !self.sidebar_open;
-                        }
+                    if self.active_session_id.is_some()
+                        && sidebar_toggle_button(ui, &self.palette, self.sidebar_open).clicked()
+                    {
+                        self.sidebar_open = !self.sidebar_open;
                     }
 
                     // Brand mark (Driftmark + two-tone Cockpit 360)
@@ -2004,12 +1995,31 @@ impl CockpitApp {
                     .corner_radius(6.0)
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.strong(RichText::new(s.display_name()).color(self.palette.text_primary));
-                        ui.small(
-                            RichText::new(s.profile.display_endpoint())
-                                .color(self.palette.text_muted),
-                        );
+                        let card_w = ui.available_width().max(1.0);
+                        ui.set_min_width(card_w);
+                        ui.set_max_width(card_w);
+                        let host_name = s.display_name();
+                        let endpoint = s.profile.display_endpoint();
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(host_name)
+                                    .strong()
+                                    .color(self.palette.text_primary),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        )
+                        .on_hover_text(host_name);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&endpoint)
+                                    .small()
+                                    .color(self.palette.text_muted),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        )
+                        .on_hover_text(&endpoint);
                     });
 
                 ui.add_space(10.0);
@@ -2018,6 +2028,9 @@ impl CockpitApp {
                     .id_salt("sidebar_nav_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        let nav_inner_w = ui.available_width();
+                        let compact_nav = nav_inner_w < 160.0;
+
                         ui.small(
                             RichText::new("SYSTEM")
                                 .strong()
@@ -2027,28 +2040,48 @@ impl CockpitApp {
 
                         let failed_count = s.failed_unit_count();
                         for tab in ViewTab::SYSTEM_TABS {
-                            let (text, badge) = match tab {
+                            let (text, tooltip, badge) = match tab {
                                 ViewTab::Systemd => {
-                                    let label = if s.units.is_empty() {
+                                    let full = if s.units.is_empty() {
                                         tab.title().to_owned()
                                     } else {
                                         format!("{} ({})", tab.title(), s.units.len())
                                     };
+                                    let shown = if compact_nav {
+                                        tab.title().to_owned()
+                                    } else {
+                                        full.clone()
+                                    };
                                     let b = (failed_count > 0)
                                         .then_some((failed_count, StatusTone::Danger));
-                                    (label, b)
+                                    (shown, full, b)
                                 }
                                 ViewTab::Logs => {
+                                    let full = if s.journal_entries.is_empty() {
+                                        tab.title().to_owned()
+                                    } else {
+                                        format!("{} ({})", tab.title(), s.journal_entries.len())
+                                    };
+                                    let shown = if compact_nav {
+                                        "Logs".to_owned()
+                                    } else {
+                                        tab.title().to_owned()
+                                    };
                                     let b = (!s.journal_entries.is_empty())
                                         .then_some((s.journal_entries.len(), StatusTone::Neutral));
-                                    (tab.title().to_owned(), b)
+                                    (shown, full, b)
                                 }
                                 ViewTab::Updates => {
+                                    let full = if s.updates.updates.is_empty() {
+                                        tab.title().to_owned()
+                                    } else {
+                                        format!("{} ({})", tab.title(), s.updates.updates.len())
+                                    };
                                     let b = (!s.updates.updates.is_empty())
                                         .then_some((s.updates.updates.len(), StatusTone::Warning));
-                                    (tab.title().to_owned(), b)
+                                    (tab.title().to_owned(), full, b)
                                 }
-                                _ => (tab.title().to_owned(), None),
+                                _ => (tab.title().to_owned(), tab.title().to_owned(), None),
                             };
                             let active = s.active_tab == tab;
                             if nav_rail_item(
@@ -2056,8 +2089,11 @@ impl CockpitApp {
                                 &self.palette,
                                 active,
                                 tab.icon(),
+                                tab.title(),
                                 &text,
+                                &tooltip,
                                 badge,
+                                compact_nav,
                             )
                             .clicked()
                             {
@@ -2081,7 +2117,10 @@ impl CockpitApp {
                                 active,
                                 tab.icon(),
                                 tab.title(),
+                                tab.title(),
+                                tab.title(),
                                 None,
+                                compact_nav,
                             )
                             .clicked()
                             {
@@ -2102,13 +2141,21 @@ impl CockpitApp {
                             .iter()
                             .filter(|p| p.kind != PluginKind::CoreBuiltIn)
                             .count();
+                        let plugins_tip = if custom_count > 0 {
+                            format!("Plugins ({custom_count} custom)")
+                        } else {
+                            "Plugins".to_owned()
+                        };
                         if nav_rail_item(
                             ui,
                             &self.palette,
                             s.active_tab == ViewTab::Plugins,
                             ViewTab::Plugins.icon(),
                             "Plugins",
+                            "Plugins",
+                            &plugins_tip,
                             (custom_count > 0).then_some((custom_count, StatusTone::Accent)),
+                            compact_nav,
                         )
                         .clicked()
                         {
@@ -2123,19 +2170,17 @@ impl CockpitApp {
                         {
                             let selected_here = s.active_tab == ViewTab::Plugins
                                 && s.selected_plugin.as_deref() == Some(p.id.as_str());
-                            ui.horizontal(|ui| {
-                                ui.add_space(10.0);
-                                let text = RichText::new(&p.label).size(12.5).color(
-                                    if selected_here {
-                                        self.palette.accent
-                                    } else {
-                                        self.palette.text_secondary
-                                    },
-                                );
-                                if ui.selectable_label(selected_here, text).clicked() {
-                                    jump_plugin = Some(p.id.clone());
-                                }
-                            });
+                            if nav_rail_plugin_link(
+                                ui,
+                                &self.palette,
+                                selected_here,
+                                &p.id,
+                                &p.label,
+                            )
+                            .clicked()
+                            {
+                                jump_plugin = Some(p.id.clone());
+                            }
                         }
                     });
                 });
@@ -2646,19 +2691,18 @@ impl CockpitApp {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn nav_rail_item(
     ui: &mut Ui,
     palette: &CockpitPalette,
     active: bool,
     icon: crate::widgets::NavIcon,
+    id_key: &str,
     label: &str,
+    tooltip: &str,
     badge: Option<(usize, StatusTone)>,
+    compact: bool,
 ) -> egui::Response {
-    let fill = if active {
-        palette.accent_tint
-    } else {
-        Color32::TRANSPARENT
-    };
     let icon_color = if active {
         palette.accent
     } else {
@@ -2670,39 +2714,181 @@ fn nav_rail_item(
         palette.text_secondary
     };
 
-    let resp = Frame::new()
+    let row_w = ui.available_width().max(1.0);
+    let inner_w = (row_w - 14.0).max(1.0);
+    let row_id = ui.make_persistent_id(("nav_rail_item", id_key));
+    let was_hovered = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<bool>(row_id))
+        .unwrap_or(false);
+    let fill = if active {
+        palette.accent_tint
+    } else if was_hovered {
+        palette.card_elevated
+    } else {
+        Color32::TRANSPARENT
+    };
+
+    let mut was_truncated = false;
+    let frame_resp = Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(8, 5))
+        .inner_margin(Margin::symmetric(7, 5))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.spacing_mut().item_spacing.x = 6.0;
+
             let render_left = |ui: &mut Ui| {
                 if active {
-                    let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 16.0), egui::Sense::hover());
+                    let (bar, _) =
+                        ui.allocate_exact_size(Vec2::new(3.0, 16.0), egui::Sense::hover());
                     ui.painter().rect_filled(bar, 1.0, palette.accent);
                 }
                 draw_nav_icon(ui, icon, icon_color);
+                let avail_text_w = ui.available_width().max(1.0);
                 let rt = RichText::new(label).size(13.0).color(text_color);
                 let rt = if active { rt.strong() } else { rt };
-                ui.add(egui::Button::selectable(active, rt).truncate())
+                let galley = egui::WidgetText::from(rt).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Truncate),
+                    avail_text_w,
+                    egui::TextStyle::Body,
+                );
+                if galley.elided {
+                    was_truncated = true;
+                }
+                let text_w = galley.size().x.min(avail_text_w);
+                let text_h = galley.size().y.max(16.0);
+                let (text_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(text_w, text_h), egui::Sense::hover());
+                let pos = egui::pos2(
+                    text_rect.left(),
+                    text_rect.center().y - galley.size().y * 0.5,
+                );
+                ui.painter().galley(pos, galley, text_color);
             };
+
             if let Some((n, tone)) = badge {
-                let (inner_resp, _) = egui::Sides::new()
+                let badge_txt = if compact && n > 999 {
+                    "999+".to_owned()
+                } else {
+                    n.to_string()
+                };
+                egui::Sides::new()
                     .shrink_left()
                     .truncate()
+                    .spacing(4.0)
                     .show(
                         ui,
-                        |ui| render_left(ui),
+                        render_left,
                         |ui| {
-                            badge_chip(ui, palette, &n.to_string(), tone);
+                            badge_chip(ui, palette, &badge_txt, tone);
                         },
                     );
-                inner_resp
             } else {
-                ui.horizontal(|ui| render_left(ui)).inner
+                ui.allocate_ui_with_layout(
+                    Vec2::new(inner_w, 18.0),
+                    egui::Layout::left_to_right(Align::Center),
+                    render_left,
+                );
             }
         });
-    resp.inner
+
+    let rect = frame_resp.response.rect;
+    let resp = ui.interact(rect, row_id, egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
+    let hovered = resp.hovered();
+    ui.ctx().data_mut(|d| d.insert_temp(row_id, hovered));
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if was_truncated || tooltip != label {
+        resp.clone().on_hover_text(tooltip);
+    }
+    resp
+}
+
+fn nav_rail_plugin_link(
+    ui: &mut Ui,
+    palette: &CockpitPalette,
+    selected: bool,
+    plugin_id: &str,
+    label: &str,
+) -> egui::Response {
+    let row_w = ui.available_width().max(1.0);
+    let inner_w = (row_w - 14.0).max(1.0);
+    let row_id = ui.make_persistent_id(("nav_plugin_link", plugin_id));
+    let was_hovered = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<bool>(row_id))
+        .unwrap_or(false);
+    let fill = if selected {
+        palette.accent_tint
+    } else if was_hovered {
+        palette.card_elevated
+    } else {
+        Color32::TRANSPARENT
+    };
+    let text_color = if selected {
+        palette.accent
+    } else {
+        palette.text_secondary
+    };
+
+    let mut was_truncated = false;
+    let frame_resp = Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner_w, 17.0),
+                egui::Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space(10.0);
+                    let avail_text_w = ui.available_width().max(1.0);
+                    let rt = RichText::new(label).size(12.5).color(text_color);
+                    let galley = egui::WidgetText::from(rt).into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        avail_text_w,
+                        egui::TextStyle::Body,
+                    );
+                    if galley.elided {
+                        was_truncated = true;
+                    }
+                    let text_w = galley.size().x.min(avail_text_w);
+                    let text_h = galley.size().y.max(15.0);
+                    let (text_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(text_w, text_h), egui::Sense::hover());
+                    let pos = egui::pos2(
+                        text_rect.left(),
+                        text_rect.center().y - galley.size().y * 0.5,
+                    );
+                    ui.painter().galley(pos, galley, text_color);
+                },
+            );
+        });
+
+    let rect = frame_resp.response.rect;
+    let resp = ui.interact(rect, row_id, egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
+    let hovered = resp.hovered();
+    ui.ctx().data_mut(|d| d.insert_temp(row_id, hovered));
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if was_truncated {
+        resp.clone().on_hover_text(label);
+    }
+    resp
 }
 
 fn push_sample(buf: &mut VecDeque<f32>, val: f32) {

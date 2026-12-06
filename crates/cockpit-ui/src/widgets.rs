@@ -230,6 +230,97 @@ pub fn draw_status_dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4.0, color);
 }
 
+/// Renders a high-contrast sidebar-toggle icon button in the dark masthead, ensuring
+/// consistent visibility across Windows, macOS, and Linux in both Dark and Light themes.
+pub fn sidebar_toggle_button(ui: &mut Ui, palette: &CockpitPalette, open: bool) -> Response {
+    let size = Vec2::new(28.0, 24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let acc_label = if open { "Hide Nav" } else { "Show Nav" };
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), acc_label)
+    });
+
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let bg = if resp.is_pointer_button_down_on() {
+        Color32::from_rgba_unmultiplied(
+            palette.accent.r(),
+            palette.accent.g(),
+            palette.accent.b(),
+            56,
+        )
+    } else if resp.hovered() {
+        Color32::from_rgb(44, 54, 60)
+    } else {
+        Color32::from_rgb(28, 35, 39)
+    };
+    let border = if resp.hovered() || resp.has_focus() {
+        Stroke::new(1.2, palette.accent)
+    } else {
+        Stroke::new(1.0, Color32::from_rgb(76, 90, 98))
+    };
+    let fg = if resp.hovered() {
+        Color32::from_rgb(245, 247, 248)
+    } else {
+        Color32::from_rgb(220, 228, 232)
+    };
+
+    let p = ui.painter();
+    p.rect(rect, 5.0, bg, border, StrokeKind::Inside);
+
+    // Sidebar layout icon (outer rounded frame + left rail divider + direction chevron)
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::new(16.0, 12.0));
+    let div_x = (icon_rect.left() + 5.5).round();
+    if open {
+        let rail_rect = Rect::from_min_max(
+            icon_rect.min + Vec2::splat(1.0),
+            Pos2::new(div_x, icon_rect.bottom() - 1.0),
+        );
+        p.rect_filled(rail_rect, 1.0, palette.accent.linear_multiply(0.85));
+    }
+    p.rect_stroke(icon_rect, 2.0, Stroke::new(1.3, fg), StrokeKind::Middle);
+    p.line_segment(
+        [
+            Pos2::new(div_x, icon_rect.top() + 1.0),
+            Pos2::new(div_x, icon_rect.bottom() - 1.0),
+        ],
+        Stroke::new(1.3, fg),
+    );
+
+    // Small chevron inside the right pane area indicating collapse (left) vs expand (right)
+    let chev_x = (div_x + icon_rect.right()) * 0.5 + 0.5;
+    let chev_y = icon_rect.center().y;
+    let chev_st = Stroke::new(1.3, fg);
+    if open {
+        p.line_segment(
+            [Pos2::new(chev_x + 1.4, chev_y - 2.4), Pos2::new(chev_x - 1.2, chev_y)],
+            chev_st,
+        );
+        p.line_segment(
+            [Pos2::new(chev_x - 1.2, chev_y), Pos2::new(chev_x + 1.4, chev_y + 2.4)],
+            chev_st,
+        );
+    } else {
+        p.line_segment(
+            [Pos2::new(chev_x - 1.2, chev_y - 2.4), Pos2::new(chev_x + 1.4, chev_y)],
+            chev_st,
+        );
+        p.line_segment(
+            [Pos2::new(chev_x + 1.4, chev_y), Pos2::new(chev_x - 1.2, chev_y + 2.4)],
+            chev_st,
+        );
+    }
+
+    let tip = if open {
+        "Hide navigation sidebar"
+    } else {
+        "Show navigation sidebar"
+    };
+    resp.on_hover_text(tip)
+}
+
 /// Returns a standard rounded Cockpit card frame.
 pub fn card_frame(palette: &CockpitPalette) -> Frame {
     Frame::new()
