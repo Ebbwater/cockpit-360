@@ -18,11 +18,22 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
-if [[ "$(uname -m)" != "arm64" && -z "${COCKPIT360_URL:-}" ]]; then
-  echo "error: prebuilt macOS releases target Apple Silicon (arm64); detected $(uname -m)." >&2
-  echo "On Intel Macs, build from source with: cargo build --release -p cockpit-ui" >&2
-  exit 1
-fi
+ARCH="$(uname -m)"
+case "$ARCH" in
+  arm64)
+    DEFAULT_ASSET="Cockpit-360-macOS.zip"
+    ;;
+  x86_64)
+    DEFAULT_ASSET="Cockpit-360-macOS-x86_64.zip"
+    ;;
+  *)
+    if [[ -z "${COCKPIT360_URL:-}" ]]; then
+      echo "error: unsupported macOS architecture '$ARCH'." >&2
+      exit 1
+    fi
+    DEFAULT_ASSET="Cockpit-360-macOS.zip"
+    ;;
+esac
 
 for tool in curl ditto codesign shasum; do
   command -v "$tool" >/dev/null || { echo "error: missing required tool: $tool" >&2; exit 1; }
@@ -30,7 +41,7 @@ done
 
 REPO="${COCKPIT360_REPO:-Ebbwater/cockpit-360}"
 VERSION="${COCKPIT360_VERSION:-latest}"
-ASSET="Cockpit-360-macOS.zip"
+ASSET="${COCKPIT360_ASSET:-$DEFAULT_ASSET}"
 INSTALL_DIR="${COCKPIT360_INSTALL_DIR:-/Applications}"
 APP_NAME="Cockpit 360.app"
 

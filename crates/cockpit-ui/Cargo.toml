@@ -10,10 +10,12 @@ name = "cockpit-360"
 path = "src/main.rs"
 
 [features]
-default = []
-# Optional sandboxed WebView tab for legacy Cockpit HTML/JS plugins.
+default = ["russh"]
+# Pure-Rust SSH transport fallback and interactive GUI auth/host-key prompts.
+russh = ["cockpit-transport/russh"]
+# Optional sandboxed WebView window for legacy Cockpit HTML/JS plugins.
 # On Linux this requires WebKitGTK development libraries at compile time.
-webview = ["dep:wry"]
+webview = ["dep:wry", "dep:winit", "dep:gtk"]
 
 [dependencies]
 anyhow.workspace = true
@@ -35,7 +37,11 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 vt100.workspace = true
+winit = { version = "0.30", optional = true }
 wry = { version = "0.58", optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
+gtk = { version = "0.19", optional = true }
 
 [dev-dependencies]
 egui_kittest.workspace = true

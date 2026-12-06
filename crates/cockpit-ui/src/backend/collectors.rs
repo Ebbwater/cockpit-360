@@ -9,9 +9,9 @@ use cockpit_proto::{
 use serde_json::Value;
 
 use crate::model::{
-    BlockDeviceInfo, FirewallStatus, FstabEntry, HardwareInfoData, JournalEntry,
-    ListeningSocketInfo, MountInfo, NetInterfaceInfo, NetRouteInfo, PackageUpdateInfo,
-    PciDeviceRow, RemoteDirEntry, SystemOverviewData, UiEvent, UserAccountInfo,
+    BlockDeviceInfo, FirewallRule, FirewallStatus, FstabEntry, HardwareInfoData, JournalEntry,
+    ListeningSocketInfo, LvmVolumeInfo, MdRaidArrayInfo, MountInfo, NetInterfaceInfo, NetRouteInfo,
+    PackageUpdateInfo, PciDeviceRow, RemoteDirEntry, SystemOverviewData, UiEvent, UserAccountInfo,
 };
 
 use super::{BackendState, SessionRuntime, parse_journal_json_line};
@@ -20,6 +20,8 @@ pub(super) struct StorageNetBundle {
     pub mounts: Vec<MountInfo>,
     pub block_devices: Vec<BlockDeviceInfo>,
     pub fstab: Vec<FstabEntry>,
+    pub lvm_volumes: Vec<LvmVolumeInfo>,
+    pub md_arrays: Vec<MdRaidArrayInfo>,
     pub storage_logs: Vec<JournalEntry>,
     pub interfaces: Vec<NetInterfaceInfo>,
     pub routes: Vec<NetRouteInfo>,
@@ -320,13 +322,16 @@ pub(super) async fn collect_storage_and_net(rt: &SessionRuntime) -> StorageNetBu
     let mut ss_opts = StreamOpenOptions::spawn(["ss", "-tulnp"]);
     ss_opts.superuser = su.clone();
     ss_opts.err = Some("ignore".into());
-    let mut nm_opts =
-        StreamOpenOptions::spawn(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev"]);
+    let mut nm_opts = StreamOpenOptions::spawn([
+        "sh",
+        "-c",
+        "if command -v nmcli >/dev/null 2>&1; then nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev 2>/dev/null || true; echo '---NMCON---'; nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | while IFS=: read -r c d; do [ -n \"$d\" ] && printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$d\" \"$c\" \"$(nmcli -g ipv4.method connection show \"$c\" 2>/dev/null | tr '\\n' ',')\" \"$(nmcli -g ipv4.addresses connection show \"$c\" 2>/dev/null | tr '\\n' ',')\" \"$(nmcli -g ipv4.gateway connection show \"$c\" 2>/dev/null | tr '\\n' ',')\" \"$(nmcli -g ipv4.dns connection show \"$c\" 2>/dev/null | tr '\\n' ',')\"; done; fi",
+    ]);
     nm_opts.err = Some("ignore".into());
     let mut fw_opts = StreamOpenOptions::spawn([
         "sh",
         "-c",
-        "if command -v ufw >/dev/null 2>&1; then echo BACKEND:ufw; ufw status 2>&1 || true; elif command -v firewall-cmd >/dev/null 2>&1; then echo BACKEND:firewalld; firewall-cmd --list-all 2>&1 || true; else echo BACKEND:none; fi",
+        "if command -v ufw >/dev/null 2>&1; then echo BACKEND:ufw; ufw status numbered 2>&1 || true; elif command -v firewall-cmd >/dev/null 2>&1; then echo BACKEND:firewalld; firewall-cmd --state 2>&1 || true; firewall-cmd --list-all 2>&1 || true; else echo BACKEND:none; fi",
     ]);
     fw_opts.superuser = su.clone();
     fw_opts.err = Some("out".into());
@@ -356,8 +361,22 @@ pub(super) async fn collect_storage_and_net(rt: &SessionRuntime) -> StorageNetBu
         "-u",
         "systemd-networkd",
     ]);
-    nlog_opts.superuser = su;
+    nlog_opts.superuser = su.clone();
     nlog_opts.err = Some("ignore".into());
+    let mut smart_opts = StreamOpenOptions::spawn([
+        "sh",
+        "-c",
+        "if command -v smartctl >/dev/null 2>&1; then for d in $(lsblk -dn -o NAME,TYPE 2>/dev/null | awk '$2==\"disk\"{print $1}'); do printf '===SMART:%s===\\n' \"$d\"; smartctl -H -A -j \"/dev/$d\" 2>/dev/null || true; done; fi",
+    ]);
+    smart_opts.superuser = su.clone();
+    smart_opts.err = Some("ignore".into());
+    let mut lvs_opts = StreamOpenOptions::spawn([
+        "sh",
+        "-c",
+        "if command -v lvs >/dev/null 2>&1; then lvs --units b --nosuffix --reportformat json 2>/dev/null || true; fi",
+    ]);
+    lvs_opts.superuser = su;
+    lvs_opts.err = Some("ignore".into());
 
     let (
         df_res,
@@ -371,6 +390,10 @@ pub(super) async fn collect_storage_and_net(rt: &SessionRuntime) -> StorageNetBu
         fw_res,
         nlog_res,
         net_dev_res,
+        resolv_res,
+        smart_res,
+        lvs_res,
+        mdstat_res,
     ) = tokio::join!(
         exec_capture(&rt.client, df_opts),
         exec_capture(&rt.client, lsblk_opts),
@@ -383,16 +406,36 @@ pub(super) async fn collect_storage_and_net(rt: &SessionRuntime) -> StorageNetBu
         exec_capture(&rt.client, fw_opts),
         exec_capture(&rt.client, nlog_opts),
         fs_read(&rt.client, "/proc/net/dev", FsOpenOptions::default()),
+        fs_read(&rt.client, "/etc/resolv.conf", FsOpenOptions::default()),
+        exec_capture(&rt.client, smart_opts),
+        exec_capture(&rt.client, lvs_opts),
+        fs_read(&rt.client, "/proc/mdstat", FsOpenOptions::default()),
     );
 
     let mounts = df_res
         .map(|o| parse_df_output(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default();
-    let block_devices = lsblk_res
+    let smart_map = smart_res
+        .map(|o| parse_smartctl_blocks(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    let mut block_devices = lsblk_res
         .map(|o| parse_lsblk_json(&o.stdout))
         .unwrap_or_default();
+    for dev in &mut block_devices {
+        if let Some(sm) = smart_map.get(&dev.raw_name) {
+            dev.smart_health = sm.health.clone();
+            dev.smart_temp_c = sm.temp_c;
+            dev.smart_power_on_hours = sm.power_on_hours;
+        }
+    }
     let fstab = fstab_res
         .map(|r| parse_fstab(&String::from_utf8_lossy(&r.data)))
+        .unwrap_or_default();
+    let lvm_volumes = lvs_res
+        .map(|o| parse_lvs_json(&o.stdout))
+        .unwrap_or_default();
+    let md_arrays = mdstat_res
+        .map(|r| parse_proc_mdstat(&String::from_utf8_lossy(&r.data)))
         .unwrap_or_default();
     let storage_logs = slog_res
         .map(|o| {
@@ -425,15 +468,12 @@ pub(super) async fn collect_storage_and_net(rt: &SessionRuntime) -> StorageNetBu
         .map(|o| parse_ip_route_json(&o.stdout))
         .unwrap_or_default();
 
-    let mut nm_map: HashMap<String, String> = HashMap::new();
-    if let Ok(nm) = nm_res {
-        for line in String::from_utf8_lossy(&nm.stdout).lines() {
-            let parts: Vec<&str> = line.split(':').collect();
-            if parts.len() >= 4 && !parts[0].is_empty() && parts[3] != "--" {
-                nm_map.insert(parts[0].to_owned(), parts[3].to_owned());
-            }
-        }
-    }
+    let (nm_map, nm_ipv4_map) = nm_res
+        .map(|o| parse_nmcli_output(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    let fallback_dns = resolv_res
+        .map(|r| parse_resolv_conf(&String::from_utf8_lossy(&r.data)))
+        .unwrap_or_default();
 
     let mut interfaces = ip_res
         .map(|o| parse_ip_addr_json(&o.stdout))
@@ -441,6 +481,7 @@ pub(super) async fn collect_storage_and_net(rt: &SessionRuntime) -> StorageNetBu
 
     if interfaces.is_empty() {
         for (name, (rx, tx)) in &net_stats {
+            let nm_cfg = nm_ipv4_map.get(name);
             interfaces.push(NetInterfaceInfo {
                 name: name.clone(),
                 kind: "net".into(),
@@ -452,8 +493,16 @@ pub(super) async fn collect_storage_and_net(rt: &SessionRuntime) -> StorageNetBu
                 tx_bytes: *tx,
                 rx_bytes_per_sec: 0.0,
                 tx_bytes_per_sec: 0.0,
-                gateway: String::new(),
-                dns: Vec::new(),
+                ipv4_method: nm_cfg.map(|c| c.method.clone()).unwrap_or_default(),
+                ipv4_addresses: nm_cfg.map(|c| c.addresses.clone()).unwrap_or_default(),
+                gateway: nm_cfg
+                    .map(|c| c.gateway.clone())
+                    .filter(|g| !g.is_empty())
+                    .unwrap_or_default(),
+                dns: nm_cfg
+                    .map(|c| c.dns.clone())
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| fallback_dns.clone()),
                 nm_connection: nm_map.get(name).cloned(),
             });
         }
@@ -462,8 +511,23 @@ pub(super) async fn collect_storage_and_net(rt: &SessionRuntime) -> StorageNetBu
             if let Some(conn) = nm_map.get(&iface.name) {
                 iface.nm_connection = Some(conn.clone());
             }
-            if let Some(r) = routes.iter().find(|r| r.dst == "default" && r.dev == iface.name) {
+            if let Some(nm_cfg) = nm_ipv4_map.get(&iface.name) {
+                iface.ipv4_method = nm_cfg.method.clone();
+                iface.ipv4_addresses = nm_cfg.addresses.clone();
+                if !nm_cfg.gateway.is_empty() {
+                    iface.gateway = nm_cfg.gateway.clone();
+                }
+                if !nm_cfg.dns.is_empty() {
+                    iface.dns = nm_cfg.dns.clone();
+                }
+            }
+            if iface.gateway.is_empty()
+                && let Some(r) = routes.iter().find(|r| r.dst == "default" && r.dev == iface.name)
+            {
                 iface.gateway = r.gateway.clone();
+            }
+            if iface.dns.is_empty() && iface.name != "lo" && !iface.gateway.is_empty() {
+                iface.dns = fallback_dns.clone();
             }
             if let Some((rx, tx)) = net_stats.get(&iface.name) {
                 iface.rx_bytes = *rx;
@@ -492,6 +556,8 @@ pub(super) async fn collect_storage_and_net(rt: &SessionRuntime) -> StorageNetBu
         mounts,
         block_devices,
         fstab,
+        lvm_volumes,
+        md_arrays,
         storage_logs,
         interfaces,
         routes,
@@ -565,6 +631,9 @@ fn parse_lsblk_json(raw: &[u8]) -> Vec<BlockDeviceInfo> {
                 uuid: s("uuid"),
                 label: s("label"),
                 state: s("state"),
+                smart_health: None,
+                smart_temp_c: None,
+                smart_power_on_hours: None,
             });
             if let Some(children) = item.get("children").and_then(Value::as_array) {
                 visit(children, &format!("{prefix}  "), out);
@@ -573,6 +642,187 @@ fn parse_lsblk_json(raw: &[u8]) -> Vec<BlockDeviceInfo> {
     }
     if let Some(arr) = val.get("blockdevices").and_then(Value::as_array) {
         visit(arr, "", &mut out);
+    }
+    out
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SmartSummary {
+    health: Option<String>,
+    temp_c: Option<i64>,
+    power_on_hours: Option<u64>,
+}
+
+fn parse_smartctl_blocks(text: &str) -> HashMap<String, SmartSummary> {
+    let mut out = HashMap::new();
+    let mut current_dev: Option<String> = None;
+    let mut buf = String::new();
+
+    let flush = |dev: Option<String>, raw: &mut String, out: &mut HashMap<String, SmartSummary>| {
+        if let Some(d) = dev
+            && !raw.trim().is_empty()
+            && let Some(parsed) = parse_smartctl_json(raw.as_bytes())
+        {
+            out.insert(d, parsed);
+        }
+        raw.clear();
+    };
+
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("===SMART:")
+            && let Some(dev) = rest.strip_suffix("===")
+        {
+            flush(current_dev.take(), &mut buf, &mut out);
+            current_dev = Some(dev.trim().to_owned());
+        } else if current_dev.is_some() {
+            buf.push_str(line);
+            buf.push('\n');
+        }
+    }
+    flush(current_dev, &mut buf, &mut out);
+    out
+}
+
+fn parse_smartctl_json(raw: &[u8]) -> Option<SmartSummary> {
+    let val: Value = serde_json::from_slice(raw).ok()?;
+    let health = val
+        .get("smart_status")
+        .and_then(|s| s.get("passed"))
+        .and_then(Value::as_bool)
+        .map(|passed| {
+            if passed {
+                "PASSED".to_owned()
+            } else {
+                "FAILED".to_owned()
+            }
+        });
+    let temp_c = val
+        .get("temperature")
+        .and_then(|t| t.get("current"))
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            val.get("nvme_smart_health_information_log")
+                .and_then(|l| l.get("temperature"))
+                .and_then(Value::as_i64)
+        });
+    let power_on_hours = val
+        .get("power_on_time")
+        .and_then(|p| p.get("hours"))
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            val.get("nvme_smart_health_information_log")
+                .and_then(|l| l.get("power_on_hours"))
+                .and_then(Value::as_u64)
+        });
+    if health.is_none() && temp_c.is_none() && power_on_hours.is_none() {
+        return None;
+    }
+    Some(SmartSummary {
+        health,
+        temp_c,
+        power_on_hours,
+    })
+}
+
+fn parse_lvs_json(raw: &[u8]) -> Vec<LvmVolumeInfo> {
+    let Ok(val) = serde_json::from_slice::<Value>(raw) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let Some(reports) = val.get("report").and_then(Value::as_array) else {
+        return out;
+    };
+    for rep in reports {
+        let Some(lvs) = rep.get("lv").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in lvs {
+            let s = |k: &str| {
+                item.get(k)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned()
+            };
+            let vg_name = s("vg_name");
+            let lv_name = s("lv_name");
+            if vg_name.is_empty() && lv_name.is_empty() {
+                continue;
+            }
+            let size_str = s("lv_size");
+            let size_bytes = size_str
+                .trim_end_matches('B')
+                .parse::<f64>()
+                .map(|v| v.max(0.0) as u64)
+                .unwrap_or(0);
+            let lv_path = {
+                let p = s("lv_path");
+                if p.is_empty() && !vg_name.is_empty() && !lv_name.is_empty() {
+                    format!("/dev/{vg_name}/{lv_name}")
+                } else {
+                    p
+                }
+            };
+            out.push(LvmVolumeInfo {
+                vg_name,
+                lv_name,
+                lv_path,
+                size_bytes,
+                attr: s("lv_attr"),
+                pool_lv: s("pool_lv"),
+            });
+        }
+    }
+    out
+}
+
+fn parse_proc_mdstat(text: &str) -> Vec<MdRaidArrayInfo> {
+    let mut out = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i].trim();
+        if line.starts_with("md")
+            && let Some((dev, rest)) = line.split_once(':')
+        {
+            let mut tokens = rest.split_whitespace();
+            let state = tokens.next().unwrap_or("unknown").to_owned();
+            let level = tokens
+                .next()
+                .filter(|t| t.starts_with("raid") || *t == "linear" || *t == "multipath")
+                .unwrap_or("-")
+                .to_owned();
+            let members: Vec<String> = rest
+                .split_whitespace()
+                .filter(|t| t.contains('['))
+                .map(|t| t.to_owned())
+                .collect();
+            let mut details = Vec::new();
+            if i + 1 < lines.len() {
+                let next = lines[i + 1].trim();
+                if !next.is_empty() && !next.starts_with("md") && !next.starts_with("unused") {
+                    details.push(next.to_owned());
+                    i += 1;
+                }
+            }
+            if i + 1 < lines.len() {
+                let third = lines[i + 1].trim();
+                if (third.contains("recovery") || third.contains("resync") || third.contains("check"))
+                    && !third.starts_with("md")
+                {
+                    details.push(third.to_owned());
+                    i += 1;
+                }
+            }
+            out.push(MdRaidArrayInfo {
+                device: format!("/dev/{}", dev.trim()),
+                state,
+                level,
+                members,
+                status_summary: details.join(" · "),
+            });
+        }
+        i += 1;
     }
     out
 }
@@ -669,6 +919,8 @@ fn parse_ip_addr_json(raw: &[u8]) -> Vec<NetInterfaceInfo> {
             tx_bytes: 0,
             rx_bytes_per_sec: 0.0,
             tx_bytes_per_sec: 0.0,
+            ipv4_method: String::new(),
+            ipv4_addresses: Vec::new(),
             gateway: String::new(),
             dns: Vec::new(),
             nm_connection: None,
@@ -731,6 +983,121 @@ fn parse_ss_output(text: &str) -> Vec<ListeningSocketInfo> {
     out
 }
 
+#[derive(Default)]
+struct NmIpv4Config {
+    method: String,
+    addresses: Vec<String>,
+    gateway: String,
+    dns: Vec<String>,
+}
+
+fn split_csv_tokens(raw: &str) -> Vec<String> {
+    raw.split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "--")
+        .map(str::to_owned)
+        .collect()
+}
+
+fn parse_nmcli_output(text: &str) -> (HashMap<String, String>, HashMap<String, NmIpv4Config>) {
+    let mut nm_map = HashMap::new();
+    let mut cfg_map = HashMap::new();
+    let mut in_cons = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "---NMCON---" {
+            in_cons = true;
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !in_cons {
+            let parts: Vec<&str> = line.split(':').collect();
+            if parts.len() >= 4 && !parts[0].is_empty() && parts[3] != "--" {
+                nm_map.insert(parts[0].to_owned(), parts[3].to_owned());
+            }
+        } else {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() >= 6 && !cols[0].is_empty() {
+                let dev = cols[0].trim().to_owned();
+                let conn = cols[1].trim();
+                if !conn.is_empty() {
+                    nm_map.entry(dev.clone()).or_insert_with(|| conn.to_owned());
+                }
+                let gateway = cols[4].trim().trim_end_matches(',').trim();
+                cfg_map.insert(
+                    dev,
+                    NmIpv4Config {
+                        method: cols[2].trim().trim_end_matches(',').trim().to_owned(),
+                        addresses: split_csv_tokens(cols[3]),
+                        gateway: if gateway == "--" {
+                            String::new()
+                        } else {
+                            gateway.to_owned()
+                        },
+                        dns: split_csv_tokens(cols[5]),
+                    },
+                );
+            }
+        }
+    }
+    (nm_map, cfg_map)
+}
+
+fn parse_resolv_conf(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let cleaned = line.split('#').next().unwrap_or("").trim();
+            cleaned
+                .strip_prefix("nameserver")
+                .map(str::trim)
+                .filter(|ip| !ip.is_empty())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn parse_ufw_numbered_line(line: &str) -> Option<FirewallRule> {
+    let trimmed = line.trim();
+    let after_open = trimmed.strip_prefix('[')?;
+    let (id_part, rest) = after_open.split_once(']')?;
+    let id = id_part.trim();
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let cols: Vec<&str> = rest.split_whitespace().collect();
+    if cols.is_empty() {
+        return None;
+    }
+    let target = cols[0].to_owned();
+    let action_idx = cols
+        .iter()
+        .position(|c| matches!(*c, "ALLOW" | "DENY" | "REJECT" | "LIMIT"));
+    let (action, source) = if let Some(idx) = action_idx {
+        let mut act = cols[idx].to_owned();
+        if let Some(dir) = cols.get(idx + 1).filter(|d| matches!(**d, "IN" | "OUT" | "FWD")) {
+            act.push(' ');
+            act.push_str(dir);
+            let src = cols[idx + 2..].join(" ");
+            (act, src)
+        } else {
+            let src = cols[idx + 1..].join(" ");
+            (act, src)
+        }
+    } else {
+        ("RULE".to_owned(), cols[1..].join(" "))
+    };
+    Some(FirewallRule {
+        id: id.to_owned(),
+        target,
+        action,
+        source,
+        raw: trimmed.to_owned(),
+    })
+}
+
 fn parse_firewall_output(text: &str) -> FirewallStatus {
     let mut lines = text.lines();
     let backend = lines
@@ -740,17 +1107,67 @@ fn parse_firewall_output(text: &str) -> FirewallStatus {
         .to_owned();
     let rest: String = lines.collect::<Vec<_>>().join("\n");
     let lower = rest.to_ascii_lowercase();
-    let active = if lower.contains("status: active") || lower.contains("(active)") {
+    let active = if lower.contains("status: active")
+        || lower.contains("(active)")
+        || rest.lines().any(|l| l.trim().eq_ignore_ascii_case("running"))
+    {
         Some(true)
-    } else if lower.contains("status: inactive") || lower.contains("not running") {
+    } else if lower.contains("status: inactive")
+        || lower.contains("not running")
+        || lower.contains("inactive")
+    {
         Some(false)
     } else {
         None
     };
+
+    let mut rules = Vec::new();
+    match backend.as_str() {
+        "ufw" => {
+            for line in rest.lines() {
+                if let Some(rule) = parse_ufw_numbered_line(line) {
+                    rules.push(rule);
+                }
+            }
+        }
+        "firewalld" => {
+            let zone = rest
+                .lines()
+                .find_map(|l| l.split_whitespace().next().filter(|_| l.contains("(active)") || l.contains("(default)")))
+                .unwrap_or("default");
+            for line in rest.lines() {
+                let trimmed = line.trim();
+                if let Some(svcs) = trimmed.strip_prefix("services:") {
+                    for s in svcs.split_whitespace() {
+                        rules.push(FirewallRule {
+                            id: format!("service:{s}"),
+                            target: s.to_owned(),
+                            action: "ALLOW SERVICE".to_owned(),
+                            source: format!("zone:{zone}"),
+                            raw: format!("service {s}"),
+                        });
+                    }
+                } else if let Some(ports) = trimmed.strip_prefix("ports:") {
+                    for p in ports.split_whitespace() {
+                        rules.push(FirewallRule {
+                            id: format!("port:{p}"),
+                            target: p.to_owned(),
+                            action: "ALLOW PORT".to_owned(),
+                            source: format!("zone:{zone}"),
+                            raw: format!("port {p}"),
+                        });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
     FirewallStatus {
         backend,
         active,
         summary: rest.trim().to_owned(),
+        rules,
     }
 }
 
@@ -1490,9 +1907,65 @@ mod tests {
         assert_eq!(socks.len(), 1);
         assert_eq!(socks[0].local_addr, "0.0.0.0:22");
 
-        let fw = parse_firewall_output("BACKEND:ufw\nStatus: active\n22/tcp ALLOW IN Anywhere");
+        let fw = parse_firewall_output(
+            "BACKEND:ufw\nStatus: active\n[ 1] 22/tcp                     ALLOW IN    Anywhere\n[ 2] 8080/tcp                   DENY IN     10.0.0.0/8",
+        );
         assert_eq!(fw.backend, "ufw");
         assert_eq!(fw.active, Some(true));
+        assert_eq!(fw.rules.len(), 2);
+        assert_eq!(fw.rules[0].id, "1");
+        assert_eq!(fw.rules[0].target, "22/tcp");
+        assert_eq!(fw.rules[0].action, "ALLOW IN");
+        assert_eq!(fw.rules[1].id, "2");
+        assert_eq!(fw.rules[1].action, "DENY IN");
+
+        let fwd = parse_firewall_output(
+            "BACKEND:firewalld\nrunning\npublic (active)\n  services: ssh dhcpv6-client\n  ports: 9090/tcp",
+        );
+        assert_eq!(fwd.backend, "firewalld");
+        assert_eq!(fwd.active, Some(true));
+        assert_eq!(fwd.rules.len(), 3);
+        assert_eq!(fwd.rules[0].id, "service:ssh");
+        assert_eq!(fwd.rules[2].id, "port:9090/tcp");
+
+        let (nm_devs, nm_cfgs) = parse_nmcli_output(
+            "eth0:ethernet:connected:Wired connection 1\n---NMCON---\neth0\tWired connection 1\tmanual\t10.0.0.10/24\t10.0.0.1\t1.1.1.1,8.8.8.8",
+        );
+        assert_eq!(nm_devs.get("eth0").map(String::as_str), Some("Wired connection 1"));
+        let eth0 = nm_cfgs.get("eth0").unwrap();
+        assert_eq!(eth0.method, "manual");
+        assert_eq!(eth0.addresses, vec!["10.0.0.10/24"]);
+        assert_eq!(eth0.gateway, "10.0.0.1");
+        assert_eq!(eth0.dns, vec!["1.1.1.1", "8.8.8.8"]);
+        assert_eq!(
+            parse_resolv_conf("# comment\nnameserver 9.9.9.9\n"),
+            vec!["9.9.9.9"]
+        );
+
+        let smart = parse_smartctl_blocks(
+            "===SMART:nvme0n1===\n{\"smart_status\":{\"passed\":true},\"temperature\":{\"current\":39},\"power_on_time\":{\"hours\":1234}}\n",
+        );
+        let nvme = smart.get("nvme0n1").unwrap();
+        assert_eq!(nvme.health.as_deref(), Some("PASSED"));
+        assert_eq!(nvme.temp_c, Some(39));
+        assert_eq!(nvme.power_on_hours, Some(1234));
+
+        let lvs = parse_lvs_json(
+            br#"{"report":[{"lv":[{"lv_name":"root","vg_name":"ubuntu-vg","lv_attr":"-wi-ao----","lv_size":"107374182400B","pool_lv":""}]}]}"#,
+        );
+        assert_eq!(lvs.len(), 1);
+        assert_eq!(lvs[0].vg_name, "ubuntu-vg");
+        assert_eq!(lvs[0].lv_path, "/dev/ubuntu-vg/root");
+        assert_eq!(lvs[0].size_bytes, 107_374_182_400);
+
+        let md = parse_proc_mdstat(
+            "Personalities : [raid1]\nmd0 : active raid1 sdb1[1] sda1[0]\n      1953383424 blocks super 1.2 [2/2] [UU]\nunused devices: <none>\n",
+        );
+        assert_eq!(md.len(), 1);
+        assert_eq!(md[0].device, "/dev/md0");
+        assert_eq!(md[0].level, "raid1");
+        assert_eq!(md[0].members, vec!["sdb1[1]", "sda1[0]"]);
+        assert!(md[0].status_summary.contains("[UU]"));
 
         let upd = parse_apt_upgradable_line(
             "openssl/noble-updates,noble-security 3.0.13-0ubuntu3 amd64 [upgradable from: 3.0.13-0ubuntu2]",

@@ -10,16 +10,22 @@ use cockpit_proto::{
     fs_replace, fs_watch,
 };
 use cockpit_transport::{
-    SshConfig, WsConfig, connect_local, connect_ssh, connect_ws_interactive,
+    CockpitSession, SshConfig, WsConfig, connect_local, connect_ssh, connect_ws_interactive,
+};
+#[cfg(feature = "russh")]
+use cockpit_transport::{
+    HostKeyDecision, RusshConfig, connect_russh_interactive, resolve_ssh_target,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
+#[cfg(feature = "russh")]
+use crate::model::SshHostKeyPrompt;
 use crate::model::{
-    JournalEntry, JournalTimeRange, SystemdUnitDetail, SystemdUnitRow, UiCommand, UiEvent,
-    UnitAction,
+    JournalEntry, JournalTimeRange, SshHostKeyDecision, SystemdUnitDetail, SystemdUnitRow,
+    UiCommand, UiEvent, UnitAction,
 };
 use crate::plugins::discover_host_plugins;
 use crate::profiles::{ConnectionProfile, TransportKind, discover_tailscale_peers};
@@ -57,6 +63,7 @@ pub fn spawn_backend(
                     repaint_ctx,
                     sessions: Mutex::new(HashMap::new()),
                     login_conversations: Mutex::new(HashMap::new()),
+                    host_key_prompts: Mutex::new(HashMap::new()),
                 });
 
                 while let Some(cmd) = cmd_rx.recv().await {
@@ -77,6 +84,7 @@ pub(crate) struct BackendState {
     repaint_ctx: Arc<StdMutex<Option<egui::Context>>>,
     sessions: Mutex<HashMap<u64, Arc<SessionRuntime>>>,
     login_conversations: Mutex<HashMap<String, oneshot::Sender<String>>>,
+    host_key_prompts: Mutex<HashMap<String, oneshot::Sender<SshHostKeyDecision>>>,
 }
 
 impl BackendState {
@@ -105,7 +113,7 @@ pub(crate) struct SessionRuntime {
     journal_task: Mutex<Option<JoinHandle<()>>>,
     file_watch_task: Mutex<Option<JoinHandle<()>>>,
     plugin_proxy: Mutex<Option<PluginProxyHandle>>,
-    terminal_tx: Mutex<Option<mpsc::UnboundedSender<TerminalControl>>>,
+    terminal_txs: Mutex<HashMap<u64, mpsc::UnboundedSender<TerminalControl>>>,
     plugin_pty_tx: Mutex<Option<mpsc::UnboundedSender<TerminalControl>>>,
     event_tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -130,7 +138,7 @@ impl SessionRuntime {
         if let Some(h) = self.unit_files_task.lock().await.take() {
             h.abort();
         }
-        if let Some(tx) = self.terminal_tx.lock().await.take() {
+        for (_, tx) in self.terminal_txs.lock().await.drain() {
             let _ = tx.send(TerminalControl::Close);
         }
         if let Some(tx) = self.plugin_pty_tx.lock().await.take() {
@@ -606,19 +614,71 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             let Some(rt) = get_runtime(&state, session_id).await else {
                 return;
             };
-            let data = collect_storage_and_net(&rt).await;
-            state.emit(UiEvent::StorageAndNetUpdated {
+            emit_storage_and_net_refresh(&state, session_id, &rt).await;
+        }
+        UiCommand::MountDevice {
+            session_id,
+            source,
+            mountpoint,
+            options,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let src = source.trim();
+            let mp = mountpoint.trim();
+            if src.is_empty()
+                || mp.is_empty()
+                || !mp.starts_with('/')
+                || src.contains('\n')
+                || mp.contains('\n')
+            {
+                state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: "Mount requires a source device/UUID and an absolute mountpoint path".into(),
+                    is_error: true,
+                });
+                return;
+            }
+            let _ = exec_privileged_ok(&rt, vec!["mkdir".into(), "-p".into(), mp.to_owned()]).await;
+            let mut args = vec!["mount".into()];
+            let opts_clean = options.trim();
+            if !opts_clean.is_empty() {
+                args.push("-o".into());
+                args.push(opts_clean.to_owned());
+            }
+            args.push(src.to_owned());
+            args.push(mp.to_owned());
+            run_privileged_cmd(
+                &state,
                 session_id,
-                mounts: data.mounts,
-                block_devices: data.block_devices,
-                fstab: data.fstab,
-                storage_logs: data.storage_logs,
-                interfaces: data.interfaces,
-                routes: data.routes,
-                sockets: data.sockets,
-                firewall: data.firewall,
-                network_logs: data.network_logs,
-            });
+                &rt,
+                args,
+                &format!("Mounted {src} on {mp}"),
+                "Mount failed",
+                true,
+            )
+            .await;
+        }
+        UiCommand::RemountPath {
+            session_id,
+            mountpoint,
+            read_only,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let mode = if read_only { "remount,ro" } else { "remount,rw" };
+            run_privileged_cmd(
+                &state,
+                session_id,
+                &rt,
+                vec!["mount".into(), "-o".into(), mode.into(), mountpoint.clone()],
+                &format!("Remounted {mountpoint} ({mode})"),
+                "Remount failed",
+                true,
+            )
+            .await;
         }
         UiCommand::UnmountPath {
             session_id,
@@ -627,44 +687,16 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             let Some(rt) = get_runtime(&state, session_id).await else {
                 return;
             };
-            let mut opts = StreamOpenOptions::spawn(["umount", &mountpoint]);
-            opts.superuser = Some("try".into());
-            opts.err = Some("out".into());
-            match exec_capture(&rt.client, opts).await {
-                Ok(out) if out.exit_status == Some(0) => {
-                    state.emit(UiEvent::ActionResult {
-                        session_id,
-                        message: format!("Unmounted {mountpoint}"),
-                        is_error: false,
-                    });
-                    let data = collect_storage_and_net(&rt).await;
-                    state.emit(UiEvent::StorageAndNetUpdated {
-                        session_id,
-                        mounts: data.mounts,
-                        block_devices: data.block_devices,
-                        fstab: data.fstab,
-                        storage_logs: data.storage_logs,
-                        interfaces: data.interfaces,
-                        routes: data.routes,
-                        sockets: data.sockets,
-                        firewall: data.firewall,
-                        network_logs: data.network_logs,
-                    });
-                }
-                Ok(out) => state.emit(UiEvent::ActionResult {
-                    session_id,
-                    message: format!(
-                        "Unmount failed: {}",
-                        String::from_utf8_lossy(&out.stdout).trim()
-                    ),
-                    is_error: true,
-                }),
-                Err(err) => state.emit(UiEvent::ActionResult {
-                    session_id,
-                    message: format!("Unmount error: {err}"),
-                    is_error: true,
-                }),
-            }
+            run_privileged_cmd(
+                &state,
+                session_id,
+                &rt,
+                vec!["umount".into(), mountpoint.clone()],
+                &format!("Unmounted {mountpoint}"),
+                "Unmount failed",
+                true,
+            )
+            .await;
         }
         UiCommand::SetInterfaceState {
             session_id,
@@ -675,43 +707,287 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                 return;
             };
             let action = if up { "up" } else { "down" };
-            let mut opts = StreamOpenOptions::spawn(["ip", "link", "set", "dev", &ifname, action]);
+            run_privileged_cmd(
+                &state,
+                session_id,
+                &rt,
+                vec!["ip".into(), "link".into(), "set".into(), "dev".into(), ifname.clone(), action.into()],
+                &format!("Interface {ifname} set {action}"),
+                &format!("Failed to set {ifname} {action}"),
+                true,
+            )
+            .await;
+        }
+        UiCommand::ConfigureInterfaceIpv4 {
+            session_id,
+            ifname,
+            nm_connection,
+            manual,
+            address_cidr,
+            gateway,
+            dns,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let Some(conn) = nm_connection.filter(|c| !c.trim().is_empty()) else {
+                state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: format!("No active NetworkManager connection profile found for {ifname}"),
+                    is_error: true,
+                });
+                return;
+            };
+            let addr = address_cidr.trim();
+            let gw = gateway.trim();
+            let dns_clean = dns
+                .split([',', ';', ' '])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(",");
+
+            if !is_safe_ip_token(gw) || !is_safe_ip_token(&dns_clean) {
+                state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: "Invalid gateway or DNS characters".into(),
+                    is_error: true,
+                });
+                return;
+            }
+            if manual && (addr.is_empty() || !addr.contains('/') || !is_safe_ip_token(addr)) {
+                state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: "Manual IPv4 requires CIDR address (e.g. 192.168.1.50/24)".into(),
+                    is_error: true,
+                });
+                return;
+            }
+
+            let mut mod_args = vec![
+                "nmcli".into(),
+                "connection".into(),
+                "modify".into(),
+                conn.clone(),
+                "ipv4.method".into(),
+                if manual { "manual" } else { "auto" }.into(),
+                "ipv4.addresses".into(),
+                if manual { addr } else { "" }.into(),
+                "ipv4.gateway".into(),
+                if manual { gw } else { "" }.into(),
+                "ipv4.dns".into(),
+                dns_clean,
+            ];
+            let mut opts = StreamOpenOptions::spawn(std::mem::take(&mut mod_args));
             opts.superuser = Some("try".into());
             opts.err = Some("out".into());
             match exec_capture(&rt.client, opts).await {
                 Ok(out) if out.exit_status == Some(0) => {
-                    state.emit(UiEvent::ActionResult {
+                    run_privileged_cmd(
+                        &state,
                         session_id,
-                        message: format!("Interface {ifname} set {action}"),
-                        is_error: false,
-                    });
-                    let data = collect_storage_and_net(&rt).await;
-                    state.emit(UiEvent::StorageAndNetUpdated {
-                        session_id,
-                        mounts: data.mounts,
-                        block_devices: data.block_devices,
-                        fstab: data.fstab,
-                        storage_logs: data.storage_logs,
-                        interfaces: data.interfaces,
-                        routes: data.routes,
-                        sockets: data.sockets,
-                        firewall: data.firewall,
-                        network_logs: data.network_logs,
-                    });
+                        &rt,
+                        vec!["nmcli".into(), "connection".into(), "up".into(), conn.clone()],
+                        &format!("Updated IPv4/DNS for {ifname} ({conn})"),
+                        "Failed to reactivate NetworkManager connection",
+                        true,
+                    )
+                    .await;
                 }
                 Ok(out) => state.emit(UiEvent::ActionResult {
                     session_id,
                     message: format!(
-                        "Failed to set {ifname} {action}: {}",
+                        "nmcli modify failed: {}",
                         String::from_utf8_lossy(&out.stdout).trim()
                     ),
                     is_error: true,
                 }),
                 Err(err) => state.emit(UiEvent::ActionResult {
                     session_id,
-                    message: format!("Interface command failed: {err}"),
+                    message: format!("nmcli error: {err}"),
                     is_error: true,
                 }),
+            }
+        }
+        UiCommand::FirewallSetEnabled {
+            session_id,
+            backend,
+            enabled,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let args: Vec<String> = match backend.as_str() {
+                "ufw" => {
+                    if enabled {
+                        vec!["ufw".into(), "--force".into(), "enable".into()]
+                    } else {
+                        vec!["ufw".into(), "disable".into()]
+                    }
+                }
+                "firewalld" => vec![
+                    "systemctl".into(),
+                    if enabled { "start" } else { "stop" }.into(),
+                    "firewalld".into(),
+                ],
+                _ => {
+                    state.emit(UiEvent::ActionResult {
+                        session_id,
+                        message: "No supported firewall backend (ufw/firewalld)".into(),
+                        is_error: true,
+                    });
+                    return;
+                }
+            };
+            run_privileged_cmd(
+                &state,
+                session_id,
+                &rt,
+                args,
+                if enabled {
+                    "Firewall enabled"
+                } else {
+                    "Firewall disabled"
+                },
+                "Firewall toggle failed",
+                true,
+            )
+            .await;
+        }
+        UiCommand::FirewallAddRule {
+            session_id,
+            backend,
+            spec,
+            allow,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let trimmed = spec.trim();
+            if !is_safe_fw_token(trimmed) {
+                state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: "Invalid port or service specification (e.g. 22/tcp, 8080, ssh)".into(),
+                    is_error: true,
+                });
+                return;
+            }
+            match backend.as_str() {
+                "ufw" => {
+                    let action = if allow { "allow" } else { "deny" };
+                    run_privileged_cmd(
+                        &state,
+                        session_id,
+                        &rt,
+                        vec!["ufw".into(), action.into(), trimmed.to_owned()],
+                        &format!("Added ufw {action} rule for {trimmed}"),
+                        "Failed to add ufw rule",
+                        true,
+                    )
+                    .await;
+                }
+                "firewalld" => {
+                    let arg = if !allow {
+                        if let Some((port, proto)) = trimmed.split_once('/') {
+                            format!(
+                                "--add-rich-rule=rule family=\"ipv4\" port port=\"{port}\" protocol=\"{proto}\" drop"
+                            )
+                        } else {
+                            state.emit(UiEvent::ActionResult {
+                                session_id,
+                                message: "firewalld deny rule requires port/proto (e.g. 8080/tcp)".into(),
+                                is_error: true,
+                            });
+                            return;
+                        }
+                    } else if trimmed.contains('/') || trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                        let port_proto = if trimmed.contains('/') {
+                            trimmed.to_owned()
+                        } else {
+                            format!("{trimmed}/tcp")
+                        };
+                        format!("--add-port={port_proto}")
+                    } else {
+                        format!("--add-service={trimmed}")
+                    };
+                    if exec_privileged_ok(&rt, vec!["firewall-cmd".into(), "--permanent".into(), arg]).await {
+                        run_privileged_cmd(
+                            &state,
+                            session_id,
+                            &rt,
+                            vec!["firewall-cmd".into(), "--reload".into()],
+                            &format!("Updated firewalld rule for {trimmed}"),
+                            "firewall-cmd reload failed",
+                            true,
+                        )
+                        .await;
+                    } else {
+                        state.emit(UiEvent::ActionResult {
+                            session_id,
+                            message: format!("Failed to add firewalld rule for {trimmed}"),
+                            is_error: true,
+                        });
+                    }
+                }
+                _ => state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: "Unsupported firewall backend".into(),
+                    is_error: true,
+                }),
+            }
+        }
+        UiCommand::FirewallDeleteRule {
+            session_id,
+            backend,
+            rule_id,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            match backend.as_str() {
+                "ufw" => {
+                    if rule_id.is_empty() || !rule_id.chars().all(|c| c.is_ascii_digit()) {
+                        return;
+                    }
+                    run_privileged_cmd(
+                        &state,
+                        session_id,
+                        &rt,
+                        vec!["ufw".into(), "--force".into(), "delete".into(), rule_id.clone()],
+                        &format!("Deleted ufw rule #{rule_id}"),
+                        "Failed to delete ufw rule",
+                        true,
+                    )
+                    .await;
+                }
+                "firewalld" => {
+                    let arg = if let Some(p) = rule_id.strip_prefix("port:").filter(|s| is_safe_fw_token(s)) {
+                        format!("--remove-port={p}")
+                    } else if let Some(s) = rule_id.strip_prefix("service:").filter(|s| is_safe_fw_token(s)) {
+                        format!("--remove-service={s}")
+                    } else {
+                        return;
+                    };
+                    if exec_privileged_ok(&rt, vec!["firewall-cmd".into(), "--permanent".into(), arg]).await {
+                        run_privileged_cmd(
+                            &state,
+                            session_id,
+                            &rt,
+                            vec!["firewall-cmd".into(), "--reload".into()],
+                            &format!("Removed firewalld {rule_id}"),
+                            "firewall-cmd reload failed",
+                            true,
+                        )
+                        .await;
+                    } else {
+                        state.emit(UiEvent::ActionResult {
+                            session_id,
+                            message: format!("Failed to remove firewalld {rule_id}"),
+                            is_error: true,
+                        });
+                    }
+                }
+                _ => {}
             }
         }
         UiCommand::RefreshAccounts { session_id } => {
@@ -1016,8 +1292,261 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                 }),
             }
         }
+        UiCommand::CreateFile {
+            session_id,
+            dir,
+            path,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let opts = FsOpenOptions {
+                superuser: rt.superuser_opt().await,
+                ..Default::default()
+            };
+            match fs_replace(&rt.client, &path, Bytes::new(), None, opts).await {
+                Ok(new_tag) => {
+                    state.emit(UiEvent::FileLoaded {
+                        session_id,
+                        path: path.clone(),
+                        content: String::new(),
+                        tag: new_tag,
+                        error: None,
+                    });
+                    state.emit(UiEvent::ActionResult {
+                        session_id,
+                        message: format!("Created file {path}"),
+                        is_error: false,
+                    });
+                    emit_dir_refresh(&state, session_id, &rt, &dir).await;
+                }
+                Err(err) => state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: format!("Create file failed ({path}): {err}"),
+                    is_error: true,
+                }),
+            }
+        }
+        UiCommand::CreateDir {
+            session_id,
+            dir,
+            path,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            if exec_fs_op(&state, session_id, &rt, vec!["mkdir".into(), "-p".into(), path.clone()], &format!("Created directory {path}"), "Create folder failed").await {
+                emit_dir_refresh(&state, session_id, &rt, &dir).await;
+            }
+        }
+        UiCommand::RenamePath {
+            session_id,
+            dir,
+            old_path,
+            new_path,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let old_trimmed = old_path.trim();
+            let new_trimmed = new_path.trim();
+            if old_trimmed.is_empty() || new_trimmed.is_empty() {
+                return;
+            }
+            if exec_fs_op(
+                &state,
+                session_id,
+                &rt,
+                vec!["mv".into(), "-f".into(), old_trimmed.to_owned(), new_trimmed.to_owned()],
+                &format!("Renamed {old_trimmed} -> {new_trimmed}"),
+                "Rename failed",
+            )
+            .await
+            {
+                emit_dir_refresh(&state, session_id, &rt, &dir).await;
+            }
+        }
+        UiCommand::DeletePath {
+            session_id,
+            dir,
+            path,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let trimmed = path.trim();
+            if trimmed.is_empty() || trimmed == "/" {
+                state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: "Refusing to delete root or empty path".into(),
+                    is_error: true,
+                });
+                return;
+            }
+            if exec_fs_op(
+                &state,
+                session_id,
+                &rt,
+                vec!["rm".into(), "-rf".into(), trimmed.to_owned()],
+                &format!("Deleted {trimmed}"),
+                "Delete failed",
+            )
+            .await
+            {
+                emit_dir_refresh(&state, session_id, &rt, &dir).await;
+            }
+        }
+        UiCommand::ChmodPath {
+            session_id,
+            dir,
+            path,
+            mode,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let mode_trimmed = mode.trim();
+            if !(3..=4).contains(&mode_trimmed.len())
+                || !mode_trimmed.chars().all(|c| ('0'..='7').contains(&c))
+            {
+                state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: "Mode must be 3 or 4 octal digits (e.g. 644 or 0755)".into(),
+                    is_error: true,
+                });
+                return;
+            }
+            if exec_fs_op(
+                &state,
+                session_id,
+                &rt,
+                vec!["chmod".into(), mode_trimmed.to_owned(), path.clone()],
+                &format!("Changed permissions on {path} to {mode_trimmed}"),
+                "chmod failed",
+            )
+            .await
+            {
+                emit_dir_refresh(&state, session_id, &rt, &dir).await;
+            }
+        }
+        UiCommand::UploadFile {
+            session_id,
+            dir,
+            local_path,
+            remote_path,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let resolved_local = expand_home_path(local_path.trim());
+            let read_path = resolved_local.clone();
+            let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&read_path))
+                .await
+            {
+                Ok(Ok(b)) => b,
+                Ok(Err(err)) => {
+                    state.emit(UiEvent::ActionResult {
+                        session_id,
+                        message: format!(
+                            "Failed to read local file {}: {err}",
+                            resolved_local.display()
+                        ),
+                        is_error: true,
+                    });
+                    return;
+                }
+                Err(err) => {
+                    state.emit(UiEvent::ActionResult {
+                        session_id,
+                        message: format!("Failed to join local read task: {err}"),
+                        is_error: true,
+                    });
+                    return;
+                }
+            };
+            let size = bytes.len();
+            let opts = FsOpenOptions {
+                superuser: rt.superuser_opt().await,
+                ..Default::default()
+            };
+            match fs_replace(&rt.client, &remote_path, Bytes::from(bytes), None, opts).await {
+                Ok(_) => {
+                    state.emit(UiEvent::ActionResult {
+                        session_id,
+                        message: format!(
+                            "Uploaded {} ({size} bytes) -> {remote_path}",
+                            resolved_local.display()
+                        ),
+                        is_error: false,
+                    });
+                    emit_dir_refresh(&state, session_id, &rt, &dir).await;
+                }
+                Err(err) => state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: format!("Upload failed ({remote_path}): {err}"),
+                    is_error: true,
+                }),
+            }
+        }
+        UiCommand::DownloadFile {
+            session_id,
+            remote_path,
+            local_path,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let resolved_local = expand_home_path(local_path.trim());
+            let opts = FsOpenOptions {
+                superuser: rt.superuser_opt().await,
+                ..Default::default()
+            };
+            match fs_read(&rt.client, &remote_path, opts).await {
+                Ok(res) => {
+                    let size = res.data.len();
+                    let write_path = resolved_local.clone();
+                    let data = res.data;
+                    let write_res = tokio::task::spawn_blocking(move || {
+                        if let Some(parent) = write_path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        std::fs::write(&write_path, &data)
+                    })
+                    .await;
+                    match write_res {
+                        Ok(Ok(())) => state.emit(UiEvent::ActionResult {
+                            session_id,
+                            message: format!(
+                                "Downloaded {remote_path} ({size} bytes) -> {}",
+                                resolved_local.display()
+                            ),
+                            is_error: false,
+                        }),
+                        Ok(Err(err)) => state.emit(UiEvent::ActionResult {
+                            session_id,
+                            message: format!(
+                                "Failed to write local file {}: {err}",
+                                resolved_local.display()
+                            ),
+                            is_error: true,
+                        }),
+                        Err(err) => state.emit(UiEvent::ActionResult {
+                            session_id,
+                            message: format!("Failed to join local write task: {err}"),
+                            is_error: true,
+                        }),
+                    }
+                }
+                Err(err) => state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: format!("Download failed ({remote_path}): {err}"),
+                    is_error: true,
+                }),
+            }
+        }
         UiCommand::OpenTerminal {
             session_id,
+            tab_id,
             cols,
             rows,
             shell,
@@ -1025,29 +1554,34 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             let Some(rt) = get_runtime(&state, session_id).await else {
                 return;
             };
-            open_terminal_session(state, session_id, rt, cols, rows, shell).await;
+            open_terminal_session(state, session_id, tab_id, rt, cols, rows, shell).await;
         }
-        UiCommand::TerminalInput { session_id, data } => {
+        UiCommand::TerminalInput {
+            session_id,
+            tab_id,
+            data,
+        } => {
             if let Some(rt) = get_runtime(&state, session_id).await
-                && let Some(tx) = rt.terminal_tx.lock().await.as_ref()
+                && let Some(tx) = rt.terminal_txs.lock().await.get(&tab_id)
             {
                 let _ = tx.send(TerminalControl::Input(data));
             }
         }
         UiCommand::TerminalResize {
             session_id,
+            tab_id,
             cols,
             rows,
         } => {
             if let Some(rt) = get_runtime(&state, session_id).await
-                && let Some(tx) = rt.terminal_tx.lock().await.as_ref()
+                && let Some(tx) = rt.terminal_txs.lock().await.get(&tab_id)
             {
                 let _ = tx.send(TerminalControl::Resize(cols, rows));
             }
         }
-        UiCommand::CloseTerminal { session_id } => {
+        UiCommand::CloseTerminal { session_id, tab_id } => {
             if let Some(rt) = get_runtime(&state, session_id).await
-                && let Some(tx) = rt.terminal_tx.lock().await.take()
+                && let Some(tx) = rt.terminal_txs.lock().await.remove(&tab_id)
             {
                 let _ = tx.send(TerminalControl::Close);
             }
@@ -1137,6 +1671,16 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             };
             if let Err(err) = rt.client.send_authorize_response(&cookie, &response).await {
                 warn!(%err, "failed to respond to authorize challenge");
+            }
+        }
+        UiCommand::CancelAuthorize { cookie, .. } => {
+            state.login_conversations.lock().await.remove(&cookie);
+        }
+        UiCommand::RespondSshHostKey {
+            cookie, decision, ..
+        } => {
+            if let Some(tx) = state.host_key_prompts.lock().await.remove(&cookie) {
+                let _ = tx.send(decision);
             }
         }
         UiCommand::DiscoverPlugins { session_id } => {
@@ -1338,94 +1882,84 @@ async fn get_runtime(state: &BackendState, session_id: u64) -> Option<Arc<Sessio
     state.sessions.lock().await.get(&session_id).cloned()
 }
 
-async fn connect_session(
-    state: Arc<BackendState>,
+async fn prompt_authorize_blocking(
+    state: &Arc<BackendState>,
     session_id: u64,
-    profile: ConnectionProfile,
-    password: Option<String>,
-) {
-    let mut ws_password_to_save: Option<String> = None;
-    let prompted_ws_pw: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
+    cookie: String,
+    prompt: String,
+    message: Option<String>,
+    echo: bool,
+    pw_cap: Option<&Arc<StdMutex<Option<String>>>>,
+) -> Option<String> {
+    let (tx, rx) = oneshot::channel();
+    state
+        .login_conversations
+        .lock()
+        .await
+        .insert(cookie.clone(), tx);
+    let is_secret = !echo;
+    state.emit(UiEvent::AuthorizePrompt {
+        session_id,
+        challenge: AuthorizeChallenge {
+            cookie: cookie.clone(),
+            challenge: "X-Conversation".into(),
+            prompt: Some(prompt),
+            message,
+            echo,
+            extra: Map::new(),
+        },
+    });
+    let res = rx.await.ok();
+    state.login_conversations.lock().await.remove(&cookie);
+    if is_secret
+        && let Some(ref reply) = res
+        && !reply.is_empty()
+        && let Some(cap) = pw_cap
+        && let Ok(mut guard) = cap.lock()
+    {
+        *guard = Some(reply.clone());
+    }
+    res
+}
 
-    let session_res = match profile.transport {
-        TransportKind::Ssh => {
-            let mut cfg = SshConfig::new(&profile.ssh_target);
-            cfg.port = profile.ssh_port;
-            cfg.batch_mode = true;
-            if !profile.ssh_identity_file.trim().is_empty() {
-                cfg.identity_file = Some(expand_home_path(profile.ssh_identity_file.trim()));
-            }
-            connect_ssh(cfg).await
-        }
-        TransportKind::WebSocket => {
-            let effective_pw = password.filter(|p| !p.is_empty()).or_else(|| {
-                profile
-                    .remember_password
-                    .then(|| crate::secrets::load_password(&profile.id))
-                    .flatten()
-            });
-            ws_password_to_save = effective_pw.clone();
+#[cfg(feature = "russh")]
+async fn prompt_ssh_host_key(
+    state: &Arc<BackendState>,
+    session_id: u64,
+    prompt: cockpit_transport::HostKeyPrompt,
+) -> HostKeyDecision {
+    let cookie = format!(
+        "ssh-hostkey:{session_id}:{}:{}:{}",
+        prompt.host, prompt.port, prompt.fingerprint
+    );
+    let (tx, rx) = oneshot::channel();
+    state
+        .host_key_prompts
+        .lock()
+        .await
+        .insert(cookie.clone(), tx);
+    state.emit(UiEvent::SshHostKeyPrompt {
+        session_id,
+        prompt: SshHostKeyPrompt {
+            cookie: cookie.clone(),
+            host: prompt.host,
+            port: prompt.port,
+            algorithm: prompt.algorithm,
+            fingerprint: prompt.fingerprint,
+            changed_line: prompt.changed_line,
+        },
+    });
+    let decision = rx.await.unwrap_or(SshHostKeyDecision::Reject);
+    state.host_key_prompts.lock().await.remove(&cookie);
+    match decision {
+        SshHostKeyDecision::TrustAndSave => HostKeyDecision::TrustAndSave,
+        SshHostKeyDecision::AcceptOnce => HostKeyDecision::AcceptOnce,
+        SshHostKeyDecision::Reject => HostKeyDecision::Reject,
+    }
+}
 
-            let mut cfg = WsConfig::new(&profile.ws_url)
-                .accept_invalid_certs(profile.accept_invalid_certs);
-            if !profile.ws_username.trim().is_empty() {
-                cfg.username = Some(profile.ws_username.trim().to_owned());
-                cfg.password = effective_pw;
-            }
-            let st_conv = Arc::clone(&state);
-            let pw_cap = Arc::clone(&prompted_ws_pw);
-            connect_ws_interactive(cfg, move |challenge| {
-                let st = Arc::clone(&st_conv);
-                let pw_cap = Arc::clone(&pw_cap);
-                async move {
-                    let key = format!("login:{session_id}:{}", challenge.id);
-                    let (tx, rx) = oneshot::channel();
-                    st.login_conversations.lock().await.insert(key.clone(), tx);
-                    let is_secret = !challenge.echo;
-                    st.emit(UiEvent::AuthorizePrompt {
-                        session_id,
-                        challenge: AuthorizeChallenge {
-                            cookie: key.clone(),
-                            challenge: "X-Conversation".into(),
-                            prompt: Some(challenge.prompt),
-                            message: challenge.message,
-                            echo: challenge.echo,
-                            extra: Map::new(),
-                        },
-                    });
-                    let res = rx.await.ok();
-                    st.login_conversations.lock().await.remove(&key);
-                    if is_secret
-                        && let Some(ref reply) = res
-                        && !reply.is_empty()
-                        && let Ok(mut guard) = pw_cap.lock()
-                    {
-                        *guard = Some(reply.clone());
-                    }
-                    res
-                }
-            })
-            .await
-        }
-        TransportKind::Local => connect_local(None).await,
-    };
-
-    let session = match session_res {
-        Ok(s) => s,
-        Err(err) => {
-            state.emit(UiEvent::ConnectionError {
-                session_id,
-                error: err.to_string(),
-            });
-            return;
-        }
-    };
-
-    let init_host = match profile.transport {
-        TransportKind::Ssh => profile.ssh_target.clone(),
-        TransportKind::WebSocket | TransportKind::Local => "localhost".to_owned(),
-    };
-    let client = match CockpitClient::connect(
+async fn connect_cockpit_client(session: CockpitSession, init_host: String) -> Result<CockpitClient, String> {
+    CockpitClient::connect(
         session.tx,
         session.rx,
         InitOptions {
@@ -1434,25 +1968,191 @@ async fn connect_session(
         },
     )
     .await
+    .map_err(|err| err.to_string())
+}
+
+async fn connect_and_init_ssh(
+    state: &Arc<BackendState>,
+    session_id: u64,
+    profile: &ConnectionProfile,
+    effective_pw: Option<String>,
+    prompted_pw: Arc<StdMutex<Option<String>>>,
+) -> Result<CockpitClient, String> {
+    if profile.ssh_target.trim().is_empty() {
+        return Err("empty SSH target".to_owned());
+    }
+
+    let mut openssh_err: Option<String> = None;
+    if !profile.use_native_ssh {
+        let mut cfg = SshConfig::new(&profile.ssh_target);
+        cfg.port = profile.ssh_port;
+        cfg.batch_mode = true;
+        if !profile.ssh_identity_file.trim().is_empty() {
+            cfg.identity_file = Some(expand_home_path(profile.ssh_identity_file.trim()));
+        }
+        match connect_ssh(cfg).await {
+            Ok(session) => {
+                match connect_cockpit_client(session, profile.ssh_target.clone()).await {
+                    Ok(client) => return Ok(client),
+                    Err(err) => {
+                        debug!(%err, "OpenSSH session failed, falling back to native russh");
+                        openssh_err = Some(err);
+                    }
+                }
+            }
+            Err(err) => {
+                debug!(%err, "OpenSSH launch failed, falling back to native russh");
+                openssh_err = Some(err.to_string());
+            }
+        }
+    }
+
+    #[cfg(feature = "russh")]
     {
-        Ok(c) => c,
-        Err(err) => {
-            state.emit(UiEvent::ConnectionError {
+        let id_override = (!profile.ssh_identity_file.trim().is_empty())
+            .then(|| expand_home_path(profile.ssh_identity_file.trim()));
+        let resolved = resolve_ssh_target(
+            &profile.ssh_target,
+            profile.ssh_port,
+            id_override.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        let russh_cfg = RusshConfig {
+            host: resolved.host,
+            port: resolved.port,
+            username: resolved.username,
+            bridge_command: "cockpit-bridge".to_owned(),
+            identity_file: resolved.identity_file,
+            strict_host_key: true,
+        };
+        let prompt_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let st_hk = Arc::clone(state);
+        let st_pr = Arc::clone(state);
+        let pw_cap = Arc::clone(&prompted_pw);
+        let session = connect_russh_interactive(
+            russh_cfg,
+            effective_pw,
+            move |hk| {
+                let st = Arc::clone(&st_hk);
+                async move { prompt_ssh_host_key(&st, session_id, hk).await }
+            },
+            move |pr| {
+                let st = Arc::clone(&st_pr);
+                let pw_cap = Arc::clone(&pw_cap);
+                let seq = prompt_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let cookie = format!("ssh-auth:{session_id}:{seq}");
+                async move {
+                    let is_password_like = !pr.echo
+                        && pr.prompt.to_ascii_lowercase().contains("password");
+                    prompt_authorize_blocking(
+                        &st,
+                        session_id,
+                        cookie,
+                        pr.prompt,
+                        pr.message,
+                        pr.echo,
+                        is_password_like.then_some(&pw_cap),
+                    )
+                    .await
+                }
+            },
+        )
+        .await
+        .map_err(|e| match openssh_err.take() {
+            Some(oerr) if !profile.use_native_ssh => format!("{e} (OpenSSH also failed: {oerr})"),
+            _ => e.to_string(),
+        })?;
+        connect_cockpit_client(session, profile.ssh_target.clone()).await
+    }
+
+    #[cfg(not(feature = "russh"))]
+    {
+        let _ = (state, session_id, effective_pw, prompted_pw);
+        Err(openssh_err.unwrap_or_else(|| "SSH connection failed and native russh feature is disabled".to_owned()))
+    }
+}
+
+async fn connect_session(
+    state: Arc<BackendState>,
+    session_id: u64,
+    profile: ConnectionProfile,
+    password: Option<String>,
+) {
+    let saved_or_supplied_pw = password.filter(|p| !p.is_empty()).or_else(|| {
+        profile
+            .remember_password
+            .then(|| crate::secrets::load_password(&profile.id))
+            .flatten()
+    });
+    let prompted_pw: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
+
+    let client_res: Result<CockpitClient, String> = match profile.transport {
+        TransportKind::Ssh => {
+            connect_and_init_ssh(
+                &state,
                 session_id,
-                error: err.to_string(),
-            });
+                &profile,
+                saved_or_supplied_pw.clone(),
+                Arc::clone(&prompted_pw),
+            )
+            .await
+        }
+        TransportKind::WebSocket => {
+            let mut cfg = WsConfig::new(&profile.ws_url)
+                .accept_invalid_certs(profile.accept_invalid_certs);
+            if !profile.ws_username.trim().is_empty() {
+                cfg.username = Some(profile.ws_username.trim().to_owned());
+                cfg.password = saved_or_supplied_pw.clone();
+            }
+            let st_conv = Arc::clone(&state);
+            let pw_cap = Arc::clone(&prompted_pw);
+            match connect_ws_interactive(cfg, move |challenge| {
+                let st = Arc::clone(&st_conv);
+                let pw_cap = Arc::clone(&pw_cap);
+                let key = format!("login:{session_id}:{}", challenge.id);
+                async move {
+                    prompt_authorize_blocking(
+                        &st,
+                        session_id,
+                        key,
+                        challenge.prompt,
+                        challenge.message,
+                        challenge.echo,
+                        Some(&pw_cap),
+                    )
+                    .await
+                }
+            })
+            .await
+            {
+                Ok(session) => connect_cockpit_client(session, "localhost".to_owned()).await,
+                Err(err) => Err(err.to_string()),
+            }
+        }
+        TransportKind::Local => match connect_local(None).await {
+            Ok(session) => connect_cockpit_client(session, "localhost".to_owned()).await,
+            Err(err) => Err(err.to_string()),
+        },
+    };
+
+    let client = match client_res {
+        Ok(c) => c,
+        Err(error) => {
+            state.emit(UiEvent::ConnectionError { session_id, error });
             return;
         }
     };
 
-    if profile.transport == TransportKind::WebSocket {
+    if matches!(
+        profile.transport,
+        TransportKind::WebSocket | TransportKind::Ssh
+    ) {
         if profile.remember_password {
-            let secret = ws_password_to_save.or_else(|| {
-                prompted_ws_pw
-                    .lock()
-                    .ok()
-                    .and_then(|mut guard| guard.take())
-            });
+            let secret = prompted_pw
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+                .or(saved_or_supplied_pw);
             if let Some(pw) = secret {
                 crate::secrets::store_password(&profile.id, &pw);
             }
@@ -1490,7 +2190,7 @@ async fn connect_session(
         journal_task: Mutex::new(None),
         file_watch_task: Mutex::new(None),
         plugin_proxy: Mutex::new(None),
-        terminal_tx: Mutex::new(None),
+        terminal_txs: Mutex::new(HashMap::new()),
         plugin_pty_tx: Mutex::new(None),
         event_tasks: Mutex::new(Vec::new()),
     });
@@ -2348,6 +3048,86 @@ pub(crate) fn parse_journal_json_line(line: &[u8]) -> Option<JournalEntry> {
     })
 }
 
+async fn emit_storage_and_net_refresh(state: &Arc<BackendState>, session_id: u64, rt: &SessionRuntime) {
+    let data = collect_storage_and_net(rt).await;
+    state.emit(UiEvent::StorageAndNetUpdated {
+        session_id,
+        mounts: data.mounts,
+        block_devices: data.block_devices,
+        fstab: data.fstab,
+        lvm_volumes: data.lvm_volumes,
+        md_arrays: data.md_arrays,
+        storage_logs: data.storage_logs,
+        interfaces: data.interfaces,
+        routes: data.routes,
+        sockets: data.sockets,
+        firewall: data.firewall,
+        network_logs: data.network_logs,
+    });
+}
+
+async fn exec_privileged_ok(rt: &SessionRuntime, args: Vec<String>) -> bool {
+    let mut opts = StreamOpenOptions::spawn(args);
+    opts.superuser = Some("try".into());
+    opts.err = Some("out".into());
+    matches!(exec_capture(&rt.client, opts).await, Ok(o) if o.exit_status == Some(0))
+}
+
+async fn run_privileged_cmd(
+    state: &Arc<BackendState>,
+    session_id: u64,
+    rt: &SessionRuntime,
+    args: Vec<String>,
+    ok_msg: &str,
+    err_prefix: &str,
+    refresh_storage_net: bool,
+) {
+    let mut opts = StreamOpenOptions::spawn(args);
+    opts.superuser = Some("try".into());
+    opts.err = Some("out".into());
+    match exec_capture(&rt.client, opts).await {
+        Ok(out) if out.exit_status == Some(0) => {
+            state.emit(UiEvent::ActionResult {
+                session_id,
+                message: ok_msg.to_owned(),
+                is_error: false,
+            });
+            if refresh_storage_net {
+                emit_storage_and_net_refresh(state, session_id, rt).await;
+            }
+        }
+        Ok(out) => {
+            let detail = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            state.emit(UiEvent::ActionResult {
+                session_id,
+                message: if detail.is_empty() {
+                    format!("{err_prefix} (exit {:?})", out.exit_status)
+                } else {
+                    format!("{err_prefix}: {detail}")
+                },
+                is_error: true,
+            });
+        }
+        Err(err) => state.emit(UiEvent::ActionResult {
+            session_id,
+            message: format!("{err_prefix}: {err}"),
+            is_error: true,
+        }),
+    }
+}
+
+fn is_safe_ip_token(s: &str) -> bool {
+    s.chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '/' | ',' | ':'))
+}
+
+fn is_safe_fw_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | ':' | '.' | '_' | '-'))
+}
+
 fn format_unix_usec(usec: u64) -> String {
     if usec == 0 {
         return "--:--:--".into();
@@ -2360,15 +3140,82 @@ fn format_unix_usec(usec: u64) -> String {
     format!("{h:02}:{m:02}:{s:02}.{ms:03}")
 }
 
+async fn emit_dir_refresh(
+    state: &Arc<BackendState>,
+    session_id: u64,
+    rt: &SessionRuntime,
+    dir: &str,
+) {
+    match list_remote_dir(rt, dir).await {
+        Ok((resolved_path, entries)) => state.emit(UiEvent::DirListed {
+            session_id,
+            path: resolved_path,
+            entries,
+            error: None,
+        }),
+        Err(err) => state.emit(UiEvent::DirListed {
+            session_id,
+            path: dir.to_owned(),
+            entries: Vec::new(),
+            error: Some(err),
+        }),
+    }
+}
+
+async fn exec_fs_op(
+    state: &Arc<BackendState>,
+    session_id: u64,
+    rt: &SessionRuntime,
+    args: Vec<String>,
+    ok_msg: &str,
+    err_prefix: &str,
+) -> bool {
+    let mut opts = StreamOpenOptions::spawn(args);
+    opts.superuser = rt.superuser_opt().await;
+    opts.err = Some("out".into());
+    match exec_capture(&rt.client, opts).await {
+        Ok(out) if out.exit_status == Some(0) => {
+            state.emit(UiEvent::ActionResult {
+                session_id,
+                message: ok_msg.to_owned(),
+                is_error: false,
+            });
+            true
+        }
+        Ok(out) => {
+            let detail = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            state.emit(UiEvent::ActionResult {
+                session_id,
+                message: if detail.is_empty() {
+                    format!("{err_prefix} (exit {:?})", out.exit_status)
+                } else {
+                    format!("{err_prefix}: {detail}")
+                },
+                is_error: true,
+            });
+            false
+        }
+        Err(err) => {
+            state.emit(UiEvent::ActionResult {
+                session_id,
+                message: format!("{err_prefix}: {err}"),
+                is_error: true,
+            });
+            false
+        }
+    }
+}
+
 async fn open_terminal_session(
     state: Arc<BackendState>,
     session_id: u64,
+    tab_id: u64,
     rt: Arc<SessionRuntime>,
     cols: u16,
     rows: u16,
     shell: Option<String>,
 ) {
-    if let Some(prev) = rt.terminal_tx.lock().await.take() {
+    if let Some(prev) = rt.terminal_txs.lock().await.remove(&tab_id) {
         let _ = prev.send(TerminalControl::Close);
     }
 
@@ -2389,6 +3236,7 @@ async fn open_terminal_session(
         Err(err) => {
             state.emit(UiEvent::TerminalClosed {
                 session_id,
+                tab_id,
                 exit_status: None,
                 message: Some(format!("failed to open PTY stream: {err}")),
             });
@@ -2398,11 +3246,16 @@ async fn open_terminal_session(
 
     let pid = stream.pid();
     let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<TerminalControl>();
-    *rt.terminal_tx.lock().await = Some(ctrl_tx);
+    rt.terminal_txs.lock().await.insert(tab_id, ctrl_tx);
 
-    state.emit(UiEvent::TerminalOpened { session_id, pid });
+    state.emit(UiEvent::TerminalOpened {
+        session_id,
+        tab_id,
+        pid,
+    });
 
     let st = Arc::clone(&state);
+    let rt_cleanup = Arc::clone(&rt);
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -2427,6 +3280,7 @@ async fn open_terminal_session(
                         Some(StreamEvent::Data(bytes)) => {
                             st.emit(UiEvent::TerminalOutput {
                                 session_id,
+                                tab_id,
                                 bytes: bytes.to_vec(),
                             });
                         }
@@ -2434,6 +3288,7 @@ async fn open_terminal_session(
                         Some(StreamEvent::Closed { exit_status, message, problem, .. }) => {
                             st.emit(UiEvent::TerminalClosed {
                                 session_id,
+                                tab_id,
                                 exit_status,
                                 message: message.or(problem),
                             });
@@ -2442,6 +3297,7 @@ async fn open_terminal_session(
                         None => {
                             st.emit(UiEvent::TerminalClosed {
                                 session_id,
+                                tab_id,
                                 exit_status: None,
                                 message: Some("terminal stream disconnected".into()),
                             });
@@ -2451,6 +3307,7 @@ async fn open_terminal_session(
                 }
             }
         }
+        rt_cleanup.terminal_txs.lock().await.remove(&tab_id);
     });
 }
 

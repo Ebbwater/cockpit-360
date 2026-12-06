@@ -316,6 +316,28 @@ pub struct BlockDeviceInfo {
     pub uuid: String,
     pub label: String,
     pub state: String,
+    pub smart_health: Option<String>,
+    pub smart_temp_c: Option<i64>,
+    pub smart_power_on_hours: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LvmVolumeInfo {
+    pub vg_name: String,
+    pub lv_name: String,
+    pub lv_path: String,
+    pub size_bytes: u64,
+    pub attr: String,
+    pub pool_lv: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MdRaidArrayInfo {
+    pub device: String,
+    pub state: String,
+    pub level: String,
+    pub members: Vec<String>,
+    pub status_summary: String,
 }
 
 #[derive(Debug, Clone)]
@@ -338,6 +360,8 @@ pub struct NetInterfaceInfo {
     pub tx_bytes: u64,
     pub rx_bytes_per_sec: f64,
     pub tx_bytes_per_sec: f64,
+    pub ipv4_method: String,
+    pub ipv4_addresses: Vec<String>,
     pub gateway: String,
     pub dns: Vec<String>,
     pub nm_connection: Option<String>,
@@ -359,11 +383,21 @@ pub struct ListeningSocketInfo {
     pub process: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirewallRule {
+    pub id: String,
+    pub target: String,
+    pub action: String,
+    pub source: String,
+    pub raw: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FirewallStatus {
     pub backend: String,
     pub active: Option<bool>,
     pub summary: String,
+    pub rules: Vec<FirewallRule>,
 }
 
 #[derive(Debug, Clone)]
@@ -526,9 +560,27 @@ pub enum ConnectionPhase {
 }
 
 #[derive(Debug, Clone)]
+pub struct SshHostKeyPrompt {
+    pub cookie: String,
+    pub host: String,
+    pub port: u16,
+    pub algorithm: String,
+    pub fingerprint: String,
+    pub changed_line: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshHostKeyDecision {
+    TrustAndSave,
+    AcceptOnce,
+    Reject,
+}
+
+#[derive(Debug, Clone)]
 pub enum PendingAuthModal {
     Superuser(SuperuserPrompt),
     Authorize(AuthorizeChallenge),
+    SshHostKey(SshHostKeyPrompt),
 }
 
 #[derive(Debug, Clone)]
@@ -538,6 +590,7 @@ pub enum ConfirmAction {
     UnmountFilesystem { mountpoint: String },
     KillProcess { pid: u32, cmd: String, sig: String },
     DeleteUser { username: String },
+    DeletePath { dir: String, path: String },
 }
 
 /// Memoized filter indices for `systemd` units to avoid scanning hundreds of rows every frame.
@@ -703,6 +756,17 @@ pub enum UiCommand {
     RefreshStorageAndNet {
         session_id: u64,
     },
+    MountDevice {
+        session_id: u64,
+        source: String,
+        mountpoint: String,
+        options: String,
+    },
+    RemountPath {
+        session_id: u64,
+        mountpoint: String,
+        read_only: bool,
+    },
     UnmountPath {
         session_id: u64,
         mountpoint: String,
@@ -711,6 +775,31 @@ pub enum UiCommand {
         session_id: u64,
         ifname: String,
         up: bool,
+    },
+    ConfigureInterfaceIpv4 {
+        session_id: u64,
+        ifname: String,
+        nm_connection: Option<String>,
+        manual: bool,
+        address_cidr: String,
+        gateway: String,
+        dns: String,
+    },
+    FirewallSetEnabled {
+        session_id: u64,
+        backend: String,
+        enabled: bool,
+    },
+    FirewallAddRule {
+        session_id: u64,
+        backend: String,
+        spec: String,
+        allow: bool,
+    },
+    FirewallDeleteRule {
+        session_id: u64,
+        backend: String,
+        rule_id: String,
     },
     RefreshAccounts {
         session_id: u64,
@@ -778,23 +867,65 @@ pub enum UiCommand {
         content: String,
         expected_tag: Option<String>,
     },
+    CreateFile {
+        session_id: u64,
+        dir: String,
+        path: String,
+    },
+    CreateDir {
+        session_id: u64,
+        dir: String,
+        path: String,
+    },
+    RenamePath {
+        session_id: u64,
+        dir: String,
+        old_path: String,
+        new_path: String,
+    },
+    DeletePath {
+        session_id: u64,
+        dir: String,
+        path: String,
+    },
+    ChmodPath {
+        session_id: u64,
+        dir: String,
+        path: String,
+        mode: String,
+    },
+    UploadFile {
+        session_id: u64,
+        dir: String,
+        local_path: String,
+        remote_path: String,
+    },
+    DownloadFile {
+        session_id: u64,
+        remote_path: String,
+        local_path: String,
+    },
     OpenTerminal {
         session_id: u64,
+        tab_id: u64,
         cols: u16,
         rows: u16,
         shell: Option<String>,
     },
     TerminalInput {
         session_id: u64,
+        tab_id: u64,
         data: Vec<u8>,
     },
     TerminalResize {
         session_id: u64,
+        tab_id: u64,
         cols: u16,
         rows: u16,
     },
     CloseTerminal {
         session_id: u64,
+        tab_id: u64,
     },
     ElevateStart {
         session_id: u64,
@@ -811,6 +942,15 @@ pub enum UiCommand {
         session_id: u64,
         cookie: String,
         response: String,
+    },
+    CancelAuthorize {
+        session_id: u64,
+        cookie: String,
+    },
+    RespondSshHostKey {
+        session_id: u64,
+        cookie: String,
+        decision: SshHostKeyDecision,
     },
     DiscoverPlugins {
         session_id: u64,
@@ -929,6 +1069,8 @@ pub enum UiEvent {
         mounts: Vec<MountInfo>,
         block_devices: Vec<BlockDeviceInfo>,
         fstab: Vec<FstabEntry>,
+        lvm_volumes: Vec<LvmVolumeInfo>,
+        md_arrays: Vec<MdRaidArrayInfo>,
         storage_logs: Vec<JournalEntry>,
         interfaces: Vec<NetInterfaceInfo>,
         routes: Vec<NetRouteInfo>,
@@ -981,14 +1123,17 @@ pub enum UiEvent {
     },
     TerminalOpened {
         session_id: u64,
+        tab_id: u64,
         pid: Option<i64>,
     },
     TerminalOutput {
         session_id: u64,
+        tab_id: u64,
         bytes: Vec<u8>,
     },
     TerminalClosed {
         session_id: u64,
+        tab_id: u64,
         exit_status: Option<i64>,
         message: Option<String>,
     },
@@ -1008,6 +1153,10 @@ pub enum UiEvent {
     AuthorizePrompt {
         session_id: u64,
         challenge: AuthorizeChallenge,
+    },
+    SshHostKeyPrompt {
+        session_id: u64,
+        prompt: SshHostKeyPrompt,
     },
     PluginsDiscovered {
         session_id: u64,
@@ -1053,6 +1202,28 @@ pub enum UiEvent {
         version: String,
         result: Result<crate::updater::InstallTarget, String>,
     },
+}
+
+pub struct TerminalTabState {
+    pub id: u64,
+    pub title: String,
+    pub terminal: TerminalEmulator,
+    pub open: bool,
+    pub pid: Option<i64>,
+    pub shell_choice: usize,
+}
+
+impl TerminalTabState {
+    pub fn new(id: u64, cols: u16, rows: u16) -> Self {
+        Self {
+            id,
+            title: format!("Shell {id}"),
+            terminal: TerminalEmulator::new(rows, cols),
+            open: false,
+            pid: None,
+            shell_choice: 0,
+        }
+    }
 }
 
 /// Complete per-host UI state kept for the Host Switcher.
@@ -1107,8 +1278,13 @@ pub struct HostSessionState {
     pub block_devices: Vec<BlockDeviceInfo>,
     pub selected_block_idx: Option<usize>,
     pub fstab_entries: Vec<FstabEntry>,
+    pub lvm_volumes: Vec<LvmVolumeInfo>,
+    pub md_arrays: Vec<MdRaidArrayInfo>,
     pub storage_logs: Vec<JournalEntry>,
     pub storage_subtab: StorageSubTab,
+    pub mount_source_input: String,
+    pub mount_target_input: String,
+    pub mount_options_input: String,
     pub interfaces: Vec<NetInterfaceInfo>,
     pub selected_iface: Option<String>,
     pub routes: Vec<NetRouteInfo>,
@@ -1117,6 +1293,15 @@ pub struct HostSessionState {
     pub network_logs: Vec<JournalEntry>,
     pub network_subtab: NetworkSubTab,
     pub net_rates: HashMap<String, (f64, f64)>,
+    pub net_iface_rx_history: HashMap<String, VecDeque<f32>>,
+    pub net_iface_tx_history: HashMap<String, VecDeque<f32>>,
+    pub net_edit_iface: Option<String>,
+    pub net_edit_manual: bool,
+    pub net_edit_addr: String,
+    pub net_edit_gateway: String,
+    pub net_edit_dns: String,
+    pub fw_rule_spec: String,
+    pub fw_rule_allow: bool,
     pub storage_loading: bool,
 
     // Accounts
@@ -1149,13 +1334,18 @@ pub struct HostSessionState {
     pub file_watch_status: String,
     pub file_dirty: bool,
     pub new_file_name: String,
+    pub file_selected_path: String,
+    pub file_rename_to: String,
+    pub file_chmod_input: String,
+    pub file_transfer_local_path: String,
 
-    // Terminal
-    pub terminal: TerminalEmulator,
-    pub terminal_open: bool,
-    pub terminal_pid: Option<i64>,
+    // Terminal (multi-tab + bottom dockable drawer)
+    pub terminal_tabs: Vec<TerminalTabState>,
+    pub active_terminal_tab: usize,
+    pub next_terminal_tab_id: u64,
     pub terminal_font_size: f32,
-    pub terminal_shell_choice: usize,
+    pub terminal_drawer_open: bool,
+    pub terminal_drawer_height: f32,
 
     // Plugins / Ecosystem Hub
     pub plugins: Vec<DiscoveredPlugin>,
@@ -1183,6 +1373,7 @@ pub struct HostSessionState {
 pub enum StorageSubTab {
     Overview,
     Drives,
+    LvmAndRaid,
     FstabAndNfs,
     Logs,
 }
@@ -1265,8 +1456,13 @@ impl HostSessionState {
             block_devices: Vec::new(),
             selected_block_idx: None,
             fstab_entries: Vec::new(),
+            lvm_volumes: Vec::new(),
+            md_arrays: Vec::new(),
             storage_logs: Vec::new(),
             storage_subtab: StorageSubTab::Overview,
+            mount_source_input: String::new(),
+            mount_target_input: "/mnt/data".to_owned(),
+            mount_options_input: String::new(),
             interfaces: Vec::new(),
             selected_iface: None,
             routes: Vec::new(),
@@ -1275,6 +1471,15 @@ impl HostSessionState {
             network_logs: Vec::new(),
             network_subtab: NetworkSubTab::Interfaces,
             net_rates: HashMap::new(),
+            net_iface_rx_history: HashMap::new(),
+            net_iface_tx_history: HashMap::new(),
+            net_edit_iface: None,
+            net_edit_manual: false,
+            net_edit_addr: String::new(),
+            net_edit_gateway: String::new(),
+            net_edit_dns: String::new(),
+            fw_rule_spec: String::new(),
+            fw_rule_allow: true,
             storage_loading: false,
             accounts: Vec::new(),
             accounts_loading: false,
@@ -1301,11 +1506,16 @@ impl HostSessionState {
             file_watch_status: String::new(),
             file_dirty: false,
             new_file_name: String::new(),
-            terminal: TerminalEmulator::new(24, 80),
-            terminal_open: false,
-            terminal_pid: None,
+            file_selected_path: String::new(),
+            file_rename_to: String::new(),
+            file_chmod_input: String::new(),
+            file_transfer_local_path: String::new(),
+            terminal_tabs: vec![TerminalTabState::new(1, 80, 24)],
+            active_terminal_tab: 0,
+            next_terminal_tab_id: 2,
             terminal_font_size: 13.5,
-            terminal_shell_choice: 0,
+            terminal_drawer_open: false,
+            terminal_drawer_height: 240.0,
             plugins: Vec::new(),
             plugins_loading: false,
             plugins_filter: String::new(),
@@ -1343,5 +1553,33 @@ impl HostSessionState {
             .iter()
             .filter(|u| u.active_state == "failed")
             .count()
+    }
+
+    pub fn active_terminal(&self) -> Option<&TerminalTabState> {
+        self.terminal_tabs.get(self.active_terminal_tab)
+    }
+
+    pub fn active_terminal_mut(&mut self) -> Option<&mut TerminalTabState> {
+        if self.terminal_tabs.is_empty() {
+            let id = self.next_terminal_tab_id;
+            self.next_terminal_tab_id += 1;
+            self.terminal_tabs.push(TerminalTabState::new(id, 80, 24));
+            self.active_terminal_tab = 0;
+        } else if self.active_terminal_tab >= self.terminal_tabs.len() {
+            self.active_terminal_tab = 0;
+        }
+        self.terminal_tabs.get_mut(self.active_terminal_tab)
+    }
+
+    pub fn add_terminal_tab(&mut self) -> &mut TerminalTabState {
+        let id = self.next_terminal_tab_id;
+        self.next_terminal_tab_id += 1;
+        self.terminal_tabs.push(TerminalTabState::new(id, 80, 24));
+        self.active_terminal_tab = self.terminal_tabs.len() - 1;
+        &mut self.terminal_tabs[self.active_terminal_tab]
+    }
+
+    pub fn find_terminal_mut(&mut self, tab_id: u64) -> Option<&mut TerminalTabState> {
+        self.terminal_tabs.iter_mut().find(|t| t.id == tab_id)
     }
 }

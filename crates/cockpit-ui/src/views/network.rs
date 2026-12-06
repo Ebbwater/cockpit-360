@@ -3,8 +3,9 @@ use egui::{Grid, RichText, ScrollArea, Ui};
 use crate::model::{HostSessionState, NetworkSubTab, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    ChartSeries, SplitConfig, badge_chip, cockpit_card, format_bytes, format_rate, hscroll_table,
-    kv_row, page_header, primary_button, responsive_split, status_pill, time_series_chart,
+    ChartSeries, SplitConfig, badge_chip, cockpit_card, danger_button, format_bytes, format_rate,
+    hscroll_table, kv_row, page_header, primary_button, responsive_split, status_pill,
+    time_series_chart,
 };
 
 pub fn render_network(
@@ -200,11 +201,33 @@ pub fn render_network(
                                     );
                                     return;
                                 };
-                                let Some(iface) =
-                                    session.interfaces.iter().find(|i| i.name == sel)
+                                let Some(iface) = session
+                                    .interfaces
+                                    .iter()
+                                    .find(|i| i.name == sel)
+                                    .cloned()
                                 else {
                                     return;
                                 };
+                                if session.net_edit_iface.as_deref() != Some(iface.name.as_str()) {
+                                    session.net_edit_iface = Some(iface.name.clone());
+                                    session.net_edit_manual =
+                                        iface.ipv4_method.eq_ignore_ascii_case("manual");
+                                    session.net_edit_addr = iface
+                                        .ipv4_addresses
+                                        .first()
+                                        .cloned()
+                                        .or_else(|| {
+                                            iface
+                                                .addresses
+                                                .iter()
+                                                .find(|a| !a.contains(':'))
+                                                .cloned()
+                                        })
+                                        .unwrap_or_default();
+                                    session.net_edit_gateway = iface.gateway.clone();
+                                    session.net_edit_dns = iface.dns.join(", ");
+                                }
                                 let is_up = iface.operstate.eq_ignore_ascii_case("UP");
                                 ui.horizontal_wrapped(|ui| {
                                     ui.strong(&iface.name);
@@ -234,13 +257,43 @@ pub fn render_network(
                                     .spacing([14.0, 5.0])
                                     .show(ui, |ui| {
                                         kv_row(ui, palette, "OperState", &iface.operstate, false);
-                                        kv_row(ui, palette, "MAC Address", if iface.mac.is_empty() { "-" } else { &iface.mac }, true);
+                                        kv_row(
+                                            ui,
+                                            palette,
+                                            "MAC Address",
+                                            if iface.mac.is_empty() { "-" } else { &iface.mac },
+                                            true,
+                                        );
                                         kv_row(ui, palette, "MTU", &iface.mtu.to_string(), true);
                                         if let Some(conn) = &iface.nm_connection {
                                             kv_row(ui, palette, "NM Profile", conn, false);
                                         }
+                                        if !iface.ipv4_method.is_empty() {
+                                            kv_row(
+                                                ui,
+                                                palette,
+                                                "IPv4 Method",
+                                                &iface.ipv4_method,
+                                                false,
+                                            );
+                                        }
                                         if !iface.gateway.is_empty() {
-                                            kv_row(ui, palette, "Default Gateway", &iface.gateway, true);
+                                            kv_row(
+                                                ui,
+                                                palette,
+                                                "Default Gateway",
+                                                &iface.gateway,
+                                                true,
+                                            );
+                                        }
+                                        if !iface.dns.is_empty() {
+                                            kv_row(
+                                                ui,
+                                                palette,
+                                                "DNS Servers",
+                                                &iface.dns.join(", "),
+                                                true,
+                                            );
                                         }
                                         let addrs = if iface.addresses.is_empty() {
                                             "-".to_owned()
@@ -271,6 +324,115 @@ pub fn render_network(
                                             true,
                                         );
                                     });
+
+                                ui.add_space(10.0);
+                                ui.strong(format!("{} Throughput", iface.name));
+                                let iface_rx: Vec<f32> = session
+                                    .net_iface_rx_history
+                                    .get(&iface.name)
+                                    .map(|q| q.iter().copied().collect())
+                                    .unwrap_or_else(|| vec![iface.rx_bytes_per_sec as f32]);
+                                let iface_tx: Vec<f32> = session
+                                    .net_iface_tx_history
+                                    .get(&iface.name)
+                                    .map(|q| q.iter().copied().collect())
+                                    .unwrap_or_else(|| vec![iface.tx_bytes_per_sec as f32]);
+                                time_series_chart(
+                                    ui,
+                                    palette,
+                                    74.0,
+                                    None,
+                                    |v| format_rate(v as f64),
+                                    &[
+                                        ChartSeries {
+                                            label: "RX",
+                                            color: palette.chart_rx,
+                                            values: &iface_rx,
+                                            fill_area: true,
+                                        },
+                                        ChartSeries {
+                                            label: "TX",
+                                            color: palette.chart_tx,
+                                            values: &iface_tx,
+                                            fill_area: false,
+                                        },
+                                    ],
+                                );
+
+                                if iface.name != "lo" {
+                                    ui.add_space(10.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                    ui.strong("IPv4 & DNS Configuration (NetworkManager)");
+                                    ui.add_space(4.0);
+                                    if iface.nm_connection.is_some() {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.selectable_value(
+                                                &mut session.net_edit_manual,
+                                                false,
+                                                "Automatic (DHCP)",
+                                            );
+                                            ui.selectable_value(
+                                                &mut session.net_edit_manual,
+                                                true,
+                                                "Manual (Static)",
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+                                        Grid::new("iface_ipv4_edit_grid")
+                                            .num_columns(2)
+                                            .spacing([10.0, 5.0])
+                                            .show(ui, |ui| {
+                                                if session.net_edit_manual {
+                                                    ui.label("IPv4 CIDR:");
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut session.net_edit_addr,
+                                                        )
+                                                        .desired_width(180.0)
+                                                        .hint_text("192.168.1.50/24"),
+                                                    );
+                                                    ui.end_row();
+                                                    ui.label("Gateway:");
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut session.net_edit_gateway,
+                                                        )
+                                                        .desired_width(180.0)
+                                                        .hint_text("192.168.1.1"),
+                                                    );
+                                                    ui.end_row();
+                                                }
+                                                ui.label("DNS Servers:");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut session.net_edit_dns,
+                                                    )
+                                                    .desired_width(180.0)
+                                                    .hint_text("1.1.1.1, 8.8.8.8"),
+                                                );
+                                                ui.end_row();
+                                            });
+                                        ui.add_space(6.0);
+                                        if primary_button(ui, palette, "Apply IPv4 / DNS").clicked()
+                                        {
+                                            cmds.push(UiCommand::ConfigureInterfaceIpv4 {
+                                                session_id: session.id,
+                                                ifname: iface.name.clone(),
+                                                nm_connection: iface.nm_connection.clone(),
+                                                manual: session.net_edit_manual,
+                                                address_cidr: session.net_edit_addr.clone(),
+                                                gateway: session.net_edit_gateway.clone(),
+                                                dns: session.net_edit_dns.clone(),
+                                            });
+                                        }
+                                    } else {
+                                        ui.small(
+                                            RichText::new("No active NetworkManager profile bound to this interface.")
+                                                .color(palette.text_muted),
+                                        );
+                                    }
+                                }
                             },
                         );
                         }
@@ -344,22 +506,101 @@ pub fn render_network(
                     });
                 }
                 NetworkSubTab::Firewall => {
+                    let mut toggle_firewall: Option<bool> = None;
                     cockpit_card(
                         ui,
                         palette,
                         &format!("Firewall ({})", session.firewall.backend),
-                        |ui| match session.firewall.active {
-                            Some(true) => {
-                                status_pill(ui, palette, "Active", StatusTone::Success);
+                        |ui| {
+                            match session.firewall.active {
+                                Some(true) => {
+                                    status_pill(ui, palette, "Active", StatusTone::Success);
+                                }
+                                Some(false) => {
+                                    status_pill(ui, palette, "Inactive", StatusTone::Warning);
+                                }
+                                None => {
+                                    status_pill(ui, palette, "Status Unknown", StatusTone::Neutral);
+                                }
                             }
-                            Some(false) => {
-                                status_pill(ui, palette, "Inactive", StatusTone::Warning);
-                            }
-                            None => {
-                                status_pill(ui, palette, "Status Unknown", StatusTone::Neutral);
+                            if matches!(session.firewall.backend.as_str(), "ufw" | "firewalld") {
+                                if session.firewall.active == Some(true) {
+                                    if danger_button(ui, palette, "Disable Firewall").clicked() {
+                                        toggle_firewall = Some(false);
+                                    }
+                                } else if primary_button(ui, palette, "Enable Firewall").clicked() {
+                                    toggle_firewall = Some(true);
+                                }
                             }
                         },
                         |ui| {
+                            if matches!(session.firewall.backend.as_str(), "ufw" | "firewalld") {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.selectable_value(&mut session.fw_rule_allow, true, "Allow");
+                                    ui.selectable_value(&mut session.fw_rule_allow, false, "Deny");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut session.fw_rule_spec)
+                                            .desired_width(180.0)
+                                            .hint_text("22/tcp, 8080/tcp, or ssh"),
+                                    );
+                                    let can_add = !session.fw_rule_spec.trim().is_empty();
+                                    ui.add_enabled_ui(can_add, |ui| {
+                                        if primary_button(ui, palette, "Add Rule").clicked() {
+                                            let spec = session.fw_rule_spec.trim().to_owned();
+                                            session.fw_rule_spec.clear();
+                                            cmds.push(UiCommand::FirewallAddRule {
+                                                session_id: session.id,
+                                                backend: session.firewall.backend.clone(),
+                                                spec,
+                                                allow: session.fw_rule_allow,
+                                            });
+                                        }
+                                    });
+                                });
+                                ui.add_space(8.0);
+                            }
+
+                            if !session.firewall.rules.is_empty() {
+                                hscroll_table(ui, "firewall_rules_hscroll", |ui| {
+                                    Grid::new("firewall_rules_grid")
+                                        .striped(true)
+                                        .num_columns(5)
+                                        .spacing([12.0, 5.0])
+                                        .show(ui, |ui| {
+                                            ui.strong("ID");
+                                            ui.strong("Rule / Port");
+                                            ui.strong("Action");
+                                            ui.strong("Scope");
+                                            ui.strong("Manage");
+                                            ui.end_row();
+                                            for rule in &session.firewall.rules {
+                                                ui.monospace(&rule.id);
+                                                ui.monospace(&rule.target);
+                                                let tone = if rule.action.contains("ALLOW") {
+                                                    StatusTone::Success
+                                                } else if rule.action.contains("DENY")
+                                                    || rule.action.contains("REJECT")
+                                                {
+                                                    StatusTone::Danger
+                                                } else {
+                                                    StatusTone::Neutral
+                                                };
+                                                badge_chip(ui, palette, &rule.action, tone);
+                                                ui.label(&rule.source);
+                                                if danger_button(ui, palette, "Delete").clicked() {
+                                                    cmds.push(UiCommand::FirewallDeleteRule {
+                                                        session_id: session.id,
+                                                        backend: session.firewall.backend.clone(),
+                                                        rule_id: rule.id.clone(),
+                                                    });
+                                                }
+                                                ui.end_row();
+                                            }
+                                        });
+                                });
+                                ui.add_space(8.0);
+                            }
+
                             if session.firewall.summary.is_empty() {
                                 ui.label("No firewall status retrieved (elevate to administrative access if ufw/firewalld requires root).");
                             } else {
@@ -367,11 +608,18 @@ pub fn render_network(
                                     egui::TextEdit::multiline(&mut session.firewall.summary.as_str())
                                         .code_editor()
                                         .desired_width(f32::INFINITY)
-                                        .desired_rows(14),
+                                        .desired_rows(8),
                                 );
                             }
                         },
                     );
+                    if let Some(enabled) = toggle_firewall {
+                        cmds.push(UiCommand::FirewallSetEnabled {
+                            session_id: session.id,
+                            backend: session.firewall.backend.clone(),
+                            enabled,
+                        });
+                    }
                 }
                 NetworkSubTab::Logs => {
                     cockpit_card(

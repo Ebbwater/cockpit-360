@@ -14,6 +14,27 @@ fn main() -> eframe::Result<()> {
         .init();
 
     let args = CliArgs::parse();
+    if let Some(url) = args.webview_url.as_deref() {
+        let title = args
+            .webview_title
+            .as_deref()
+            .unwrap_or("Cockpit 360 Plugin");
+        #[cfg(feature = "webview")]
+        {
+            if let Err(err) = cockpit_ui::webview::run_webview_window(title, url) {
+                eprintln!("cockpit-360 webview error: {err}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        #[cfg(not(feature = "webview"))]
+        {
+            let _ = (title, url);
+            eprintln!("cockpit-360 was built without the `webview` feature.");
+            std::process::exit(1);
+        }
+    }
+
     let launch = match args.into_launch_target() {
         Ok(target) => target,
         Err(err) => {

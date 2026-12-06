@@ -25,6 +25,8 @@ jobs:
         run: |
           bash -n deploy/mac/package.sh
           bash -n deploy/mac/install.sh
+          bash -n deploy/linux/package-deb.sh
+          bash -n deploy/linux/package-appimage.sh
           bash -n deploy/windows/cross-build.sh
 
       - name: Run workspace tests
@@ -55,3 +57,6 @@ jobs:
 
       - name: Check pure-Rust russh transport feature
         run: cargo check -p cockpit-transport --features russh --locked
+
+      - name: Check embedded wry WebView feature
+        run: cargo check -p cockpit-ui --features webview --locked

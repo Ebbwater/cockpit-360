@@ -111,13 +111,23 @@ pub fn expected_asset_name() -> Option<&'static str> {
     expected_asset_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
-pub fn expected_asset_for(os: &str, arch: &str) -> Option<&'static str> {
+pub fn expected_assets_for(os: &str, arch: &str) -> &'static [&'static str] {
     match (os, arch) {
-        ("macos", "aarch64") => Some("Cockpit-360-macOS.zip"),
-        ("windows", "x86_64") => Some("Cockpit-360-Windows-x86_64.zip"),
-        ("linux", "x86_64") => Some("Cockpit-360-Linux-x86_64.tar.gz"),
-        _ => None,
+        ("macos", "aarch64") => &["Cockpit-360-macOS.zip", "Cockpit-360-macOS-arm64.zip"],
+        ("macos", "x86_64") => &["Cockpit-360-macOS-x86_64.zip", "Cockpit-360-macOS.zip"],
+        ("windows", "x86_64") => &["Cockpit-360-Windows-x86_64.zip"],
+        ("windows", "aarch64") => &[
+            "Cockpit-360-Windows-arm64.zip",
+            "Cockpit-360-Windows-x86_64.zip",
+        ],
+        ("linux", "x86_64") => &["Cockpit-360-Linux-x86_64.tar.gz"],
+        ("linux", "aarch64") => &["Cockpit-360-Linux-arm64.tar.gz"],
+        _ => &[],
     }
+}
+
+pub fn expected_asset_for(os: &str, arch: &str) -> Option<&'static str> {
+    expected_assets_for(os, arch).first().copied()
 }
 
 pub fn configured_repo() -> String {
@@ -240,27 +250,27 @@ pub fn parse_github_release(
 ) -> Result<ReleaseInfo, String> {
     let rel: GithubRelease =
         serde_json::from_slice(json_bytes).map_err(|e| format!("Invalid release JSON: {e}"))?;
-    let wanted = expected_asset_for(os, arch);
+    let candidates = expected_assets_for(os, arch);
     let mut asset_name = None;
     let mut asset_url = None;
     let mut sha256_url = None;
     let mut expected_sha256 = None;
 
-    if let Some(target_name) = wanted {
-        let sha_name = format!("{target_name}.sha256");
-        for a in &rel.assets {
-            if a.name == target_name {
-                asset_name = Some(a.name.clone());
-                asset_url = Some(a.browser_download_url.clone());
-                if let Some(d) = &a.digest
-                    && let Some(hex) = d.strip_prefix("sha256:")
-                    && hex.len() == 64
-                {
-                    expected_sha256 = Some(hex.to_ascii_lowercase());
-                }
-            } else if a.name == sha_name {
-                sha256_url = Some(a.browser_download_url.clone());
+    for &target_name in candidates {
+        if let Some(a) = rel.assets.iter().find(|a| a.name == target_name) {
+            asset_name = Some(a.name.clone());
+            asset_url = Some(a.browser_download_url.clone());
+            if let Some(d) = &a.digest
+                && let Some(hex) = d.strip_prefix("sha256:")
+                && hex.len() == 64
+            {
+                expected_sha256 = Some(hex.to_ascii_lowercase());
             }
+            let sha_name = format!("{target_name}.sha256");
+            if let Some(sa) = rel.assets.iter().find(|a| a.name == sha_name) {
+                sha256_url = Some(sa.browser_download_url.clone());
+            }
+            break;
         }
     }
 
@@ -740,6 +750,14 @@ mod tests {
                 {
                     "name": "Cockpit-360-Linux-x86_64.tar.gz",
                     "browser_download_url": "https://example.test/Cockpit-360-Linux-x86_64.tar.gz"
+                },
+                {
+                    "name": "Cockpit-360-Linux-arm64.tar.gz",
+                    "browser_download_url": "https://example.test/Cockpit-360-Linux-arm64.tar.gz"
+                },
+                {
+                    "name": "Cockpit-360-macOS-x86_64.zip",
+                    "browser_download_url": "https://example.test/Cockpit-360-macOS-x86_64.zip"
                 }
             ]
         }"#;
@@ -756,10 +774,22 @@ mod tests {
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
 
+        let mac_intel = parse_github_release(payload, "macos", "x86_64").unwrap();
+        assert_eq!(
+            mac_intel.asset_name.as_deref(),
+            Some("Cockpit-360-macOS-x86_64.zip")
+        );
+
         let linux = parse_github_release(payload, "linux", "x86_64").unwrap();
         assert_eq!(
             linux.asset_name.as_deref(),
             Some("Cockpit-360-Linux-x86_64.tar.gz")
+        );
+
+        let linux_arm = parse_github_release(payload, "linux", "aarch64").unwrap();
+        assert_eq!(
+            linux_arm.asset_name.as_deref(),
+            Some("Cockpit-360-Linux-arm64.tar.gz")
         );
     }
 

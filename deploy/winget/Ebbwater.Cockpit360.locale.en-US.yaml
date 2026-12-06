@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+PackageIdentifier: Ebbwater.Cockpit360
+PackageVersion: 0.1.1
+PackageLocale: en-US
+Publisher: Ebbwater
+PublisherUrl: https://github.com/Ebbwater
+PublisherSupportUrl: https://github.com/Ebbwater/cockpit-360/issues
+PackageName: Cockpit 360
+PackageUrl: https://github.com/Ebbwater/cockpit-360
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/Ebbwater/cockpit-360/blob/main/LICENSE-MIT
+ShortDescription: Standalone native desktop client for Linux Cockpit
+Description: >-
+  Cockpit 360 is a fast, lightweight, cross-platform native egui desktop client
+  for Linux Cockpit connecting directly over SSH (OpenSSH and pure-Rust russh)
+  or WebSocket (wss://:9090) endpoints without custom server agents.
+Tags:
+  - cockpit
+  - linux
+  - ssh
+  - sysadmin
+  - systemd
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

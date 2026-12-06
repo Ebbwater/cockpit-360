@@ -28,10 +28,33 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-macos
+          name: release-macos-arm64
           path: |
             dist/mac/Cockpit-360-macOS.zip
             dist/mac/Cockpit-360-macOS.zip.sha256
+          if-no-files-found: error
+
+  package-macos-x64:
+    name: Package macOS (x86_64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build, ad-hoc sign, and package Cockpit 360.app (x86_64)
+        run: bash deploy/mac/package.sh --rust-target x86_64-apple-darwin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-x64
+          path: |
+            dist/mac/Cockpit-360-macOS-x86_64.zip
+            dist/mac/Cockpit-360-macOS-x86_64.zip.sha256
           if-no-files-found: error
 
   package-windows:
@@ -50,7 +73,7 @@ jobs:
           $env:CARGO_INCREMENTAL = "0"
           $env:CARGO_PROFILE_RELEASE_DEBUG = "0"
           $env:CARGO_PROFILE_RELEASE_STRIP = "symbols"
-          cargo build --release --locked -p cockpit-ui
+          cargo build --release --locked --features webview -p cockpit-ui
 
       - name: Stage Windows archive & SHA-256
         shell: pwsh
@@ -89,7 +112,7 @@ jobs:
           CARGO_PROFILE_RELEASE_STRIP=symbols \
             cargo build --release --locked -p cockpit-ui
 
-      - name: Stage Linux tarball & SHA-256
+      - name: Stage Linux tarball, .deb, & AppImage
         run: |
           mkdir -p dist/linux/cockpit-360
           cp target/release/cockpit-360 dist/linux/cockpit-360/cockpit-360
@@ -102,19 +125,86 @@ jobs:
             tar -czf Cockpit-360-Linux-x86_64.tar.gz cockpit-360
             sha256sum Cockpit-360-Linux-x86_64.tar.gz > Cockpit-360-Linux-x86_64.tar.gz.sha256
           )
+          bash deploy/linux/package-deb.sh \
+            --bin target/release/cockpit-360 \
+            --deb-arch amd64 \
+            --out-dir dist/linux
+          if curl -fsSL --retry 2 "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o /tmp/appimagetool; then
+            chmod +x /tmp/appimagetool
+            APPIMAGETOOL=/tmp/appimagetool bash deploy/linux/package-appimage.sh \
+              --bin target/release/cockpit-360 \
+              --arch x86_64 \
+              --out-dir dist/linux
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-linux
+          name: release-linux-x86_64
           path: |
             dist/linux/Cockpit-360-Linux-x86_64.tar.gz
             dist/linux/Cockpit-360-Linux-x86_64.tar.gz.sha256
+            dist/linux/Cockpit-360-Linux-x86_64.deb
+            dist/linux/Cockpit-360-Linux-x86_64.deb.sha256
+            dist/linux/Cockpit-360-Linux-x86_64.AppImage*
+          if-no-files-found: error
+
+  package-linux-arm64:
+    name: Package Linux (arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: |
+          CARGO_INCREMENTAL=0 \
+          CARGO_PROFILE_RELEASE_DEBUG=0 \
+          CARGO_PROFILE_RELEASE_STRIP=symbols \
+            cargo build --release --locked -p cockpit-ui
+
+      - name: Stage Linux arm64 tarball & .deb
+        run: |
+          mkdir -p dist/linux/cockpit-360
+          cp target/release/cockpit-360 dist/linux/cockpit-360/cockpit-360
+          chmod +x dist/linux/cockpit-360/cockpit-360
+          cp README.md dist/linux/cockpit-360/README.md
+          cp LICENSE-MIT dist/linux/cockpit-360/LICENSE-MIT
+          cp LICENSE-APACHE dist/linux/cockpit-360/LICENSE-APACHE
+          (
+            cd dist/linux
+            tar -czf Cockpit-360-Linux-arm64.tar.gz cockpit-360
+            sha256sum Cockpit-360-Linux-arm64.tar.gz > Cockpit-360-Linux-arm64.tar.gz.sha256
+          )
+          bash deploy/linux/package-deb.sh \
+            --bin target/release/cockpit-360 \
+            --deb-arch arm64 \
+            --out-dir dist/linux
+          if curl -fsSL --retry 2 "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-aarch64.AppImage" -o /tmp/appimagetool; then
+            chmod +x /tmp/appimagetool
+            APPIMAGETOOL=/tmp/appimagetool bash deploy/linux/package-appimage.sh \
+              --bin target/release/cockpit-360 \
+              --arch aarch64 \
+              --out-dir dist/linux
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-arm64
+          path: |
+            dist/linux/Cockpit-360-Linux-arm64.tar.gz
+            dist/linux/Cockpit-360-Linux-arm64.tar.gz.sha256
+            dist/linux/Cockpit-360-Linux-arm64.deb
+            dist/linux/Cockpit-360-Linux-arm64.deb.sha256
+            dist/linux/Cockpit-360-Linux-arm64.AppImage*
           if-no-files-found: error
 
   publish-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [package-macos, package-windows, package-linux]
+    needs: [package-macos, package-macos-x64, package-windows, package-linux, package-linux-arm64]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

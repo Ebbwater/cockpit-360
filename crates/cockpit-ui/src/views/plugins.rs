@@ -272,7 +272,14 @@ pub fn render_plugins(
                     }
                     ui.horizontal_wrapped(|ui| {
                         if let Some(ext_url) = &plugin.external_url {
-                            if primary_button(ui, palette, "Open App Window").clicked()
+                            #[cfg(feature = "webview")]
+                            if primary_button(ui, palette, "Open WebView").clicked()
+                                && let Err(e) =
+                                    crate::webview::spawn_plugin_webview(&plugin.id, ext_url)
+                            {
+                                session.status_banner = Some((e, true));
+                            }
+                            if ui.button("Open App Window").clicked()
                                 && let Err(e) = open_url_in_browser(ext_url, true)
                             {
                                 session.status_banner = Some((e, true));
@@ -295,7 +302,14 @@ pub fn render_plugins(
                                 "{base}/cockpit/@localhost/{}/{}",
                                 plugin.id, plugin.entry_path
                             );
-                            if primary_button(ui, palette, "Open App Window").clicked()
+                            #[cfg(feature = "webview")]
+                            if primary_button(ui, palette, "Open WebView").clicked()
+                                && let Err(e) =
+                                    crate::webview::spawn_plugin_webview(&plugin.id, &target_url)
+                            {
+                                session.status_banner = Some((e, true));
+                            }
+                            if ui.button("Open App Window").clicked()
                                 && let Err(e) = open_url_in_browser(&target_url, true)
                             {
                                 session.status_banner = Some((e, true));
@@ -307,13 +321,6 @@ pub fn render_plugins(
                             }
                             if ui.button("Copy Proxy URL").clicked() {
                                 ui.ctx().copy_text(target_url.clone());
-                            }
-                            #[cfg(feature = "webview")]
-                            if ui.button("Open WebView").clicked() {
-                                let _ = crate::webview::spawn_plugin_webview(
-                                    &plugin.id,
-                                    &target_url,
-                                );
                             }
                         } else {
                             if ui.button("Start Loopback Proxy").clicked() {

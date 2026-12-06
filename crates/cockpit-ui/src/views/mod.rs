@@ -19,5 +19,5 @@ pub use overview::render_overview;
 pub use plugins::render_plugins;
 pub use storage::render_storage;
 pub use systemd::render_systemd;
-pub use terminal::render_terminal;
+pub use terminal::{render_terminal, render_terminal_drawer};
 pub use updates::render_updates;

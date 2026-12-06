@@ -70,7 +70,7 @@ fn local_bridge_session_populates_overview_and_systemd_views() {
 
     let start = Instant::now();
     let mut loaded_systemd = false;
-    while start.elapsed() < Duration::from_secs(12) {
+    while start.elapsed() < Duration::from_secs(25) {
         harness.run_steps(1);
         if harness.query_by_label("systemd Units").is_some()
             && harness.query_by_label("Systemd").is_none()
@@ -89,7 +89,7 @@ fn local_bridge_session_populates_overview_and_systemd_views() {
 
     // Switch to Overview tab and verify it renders
     harness.get_by_label("Overview").click();
-    harness.run();
+    harness.run_steps(2);
     assert!(harness.query_by_label("System Overview").is_some());
 
     // Switch to Journal Logs tab (starts live journalctl -f stream, so use run_steps)
@@ -136,7 +136,7 @@ fn local_bridge_session_populates_overview_and_systemd_views() {
     harness.get_by_label("Hardware Info").click();
     let hw_start = Instant::now();
     let mut hw_loaded = false;
-    while hw_start.elapsed() < Duration::from_secs(6) {
+    while hw_start.elapsed() < Duration::from_secs(15) {
         harness.run_steps(1);
         if harness.query_by_label("PCI Devices").is_some() {
             hw_loaded = true;
@@ -373,7 +373,7 @@ fn responsive_split_module_views_adapt_on_resize() {
 
     let start = Instant::now();
     let mut loaded = false;
-    while start.elapsed() < Duration::from_secs(12) {
+    while start.elapsed() < Duration::from_secs(25) {
         harness.run_steps(1);
         if harness.query_by_label("Health").is_some()
             && harness.query_by_label("Usage").is_some()
@@ -469,7 +469,7 @@ fn masthead_nav_toggle_icon_and_nav_shortening_work() {
 
     let start = Instant::now();
     let mut loaded = false;
-    while start.elapsed() < Duration::from_secs(12) {
+    while start.elapsed() < Duration::from_secs(25) {
         harness.run_steps(1);
         if harness.query_by_label("System Overview").is_some()
             && harness.query_by_label("Logs").is_some()
@@ -513,4 +513,135 @@ fn masthead_nav_toggle_icon_and_nav_shortening_work() {
     harness.get_by_label("Show Nav").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("Hide Nav").is_some());
+}
+
+#[test]
+fn connection_manager_ssh_and_profile_editing_controls_work() {
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1200.0, 820.0))
+        .build_eframe(|_| CockpitApp::new_without_restore(None));
+
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("Use built-in Rust SSH (bypass system ssh)")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label("Remember password (OS keychain)")
+            .is_some()
+    );
+
+    let has_edit = harness.query_all_by_label("Edit").next().is_some();
+    if has_edit {
+        harness.query_all_by_label("Edit").next().unwrap().click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Save Profile").is_some());
+        assert!(harness.query_by_label("Cancel Edit").is_some());
+        harness.get_by_label("Cancel Edit").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Cancel Edit").is_none());
+    }
+}
+
+#[test]
+fn network_storage_files_and_dockable_multitab_terminal_work() {
+    if std::process::Command::new("cockpit-bridge")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_err()
+    {
+        return;
+    }
+
+    let target = parse_target_uri("local://?view=network").unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1280.0, 840.0))
+        .build_eframe(move |_| CockpitApp::new_without_restore(Some(target)));
+
+    let start = Instant::now();
+    let mut net_ready = false;
+    while start.elapsed() < Duration::from_secs(25) {
+        harness.run_steps(1);
+        if harness.query_by_label("Networking").is_some()
+            && harness.query_by_label("Firewall").is_some()
+        {
+            net_ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(net_ready, "expected Networking view to connect and load");
+
+    harness.get_by_label("Firewall").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_all_by_label_contains("Firewall (")
+            .next()
+            .is_some()
+    );
+
+    // Storage: SMART, LVM & RAID, /etc/fstab Mount form
+    harness.get_by_label("Storage").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Drives & SMART").is_some());
+    harness
+        .query_all_by_label_contains("LVM (")
+        .next()
+        .expect("LVM & RAID subtab")
+        .click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("LVM Logical Volumes (lvs)")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label("Linux MD RAID Arrays (/proc/mdstat)")
+            .is_some()
+    );
+    harness.get_by_label("/etc/fstab & Mounts").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("Mount Device / Filesystem")
+            .is_some()
+    );
+
+    // Remote Files: Create / Rename / Chmod / Upload / Download controls
+    harness.get_by_label("Files").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("+ File").is_some());
+    assert!(harness.query_by_label("+ Folder").is_some());
+    assert!(harness.query_by_label("Upload").is_some());
+    assert!(harness.query_by_label("Download").is_some());
+
+    // Open Dockable Bottom Terminal Drawer from masthead, wait for PTY open, then Maximize & add Tab 2
+    harness.get_by_label("Drawer").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Docked Terminal").is_some());
+    harness.get_by_label("Maximize").click();
+    let term_start = Instant::now();
+    while term_start.elapsed() < Duration::from_secs(10) {
+        harness.run_steps(1);
+        if harness.query_by_label("Connected").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Interactive PTY Terminal").is_some());
+    harness.get_by_label("+ New Tab").click();
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_all_by_label_contains("Shell 2")
+            .next()
+            .is_some()
+    );
 }

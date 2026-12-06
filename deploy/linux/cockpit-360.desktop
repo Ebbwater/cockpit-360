@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Cockpit 360
+Comment=Cross-platform native desktop client for Linux Cockpit
+Exec=cockpit-360
+Icon=cockpit-360
+Terminal=false
+Categories=System;Network;Monitor;
+StartupNotify=true
+StartupWMClass=net.ebbwater.cockpit360

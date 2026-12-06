@@ -490,11 +490,164 @@ async fn relay_plugin_websocket(stream: TcpStream, client: CockpitClient) -> Res
     Ok(())
 }
 
-/// Optional `wry` WebView bridge adapter compiled when `--features webview` is enabled.
+/// Validates that a URL is safe to open in a plugin WebView (`http://` or `https://`).
+pub fn validate_webview_url(url: &str) -> Result<&str, String> {
+    let trimmed = url.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        Ok(trimmed)
+    } else {
+        Err("Refusing to open non-HTTP(S) URL in WebView".to_owned())
+    }
+}
+
+/// Runs a blocking native `wry` + `winit` sandboxed WebView window on the OS main thread.
+#[cfg(feature = "webview")]
+pub fn run_webview_window(title: &str, url: &str) -> Result<(), String> {
+    let target_url = validate_webview_url(url)?.to_owned();
+    let window_title = title.trim().to_owned();
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
+    {
+        gtk::init().map_err(|e| format!("failed to initialize GTK for WebView: {e}"))?;
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        window.set_title(&window_title);
+        window.set_default_size(1180, 780);
+        let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        {
+            use gtk::prelude::*;
+            window.add(&vbox);
+            window.connect_delete_event(|_, _| {
+                gtk::main_quit();
+                gtk::glib::Propagation::Proceed
+            });
+        }
+        let _webview = {
+            use wry::WebViewBuilderExtUnix;
+            build_cockpit_webview(&target_url)
+                .build_gtk(&vbox)
+                .map_err(|e| format!("failed to create WebKitGTK webview: {e}"))?
+        };
+        {
+            use gtk::prelude::*;
+            window.show_all();
+        }
+        gtk::main();
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        use winit::application::ApplicationHandler;
+        use winit::dpi::LogicalSize;
+        use winit::event::WindowEvent;
+        use winit::event_loop::{ActiveEventLoop, EventLoop};
+        use winit::window::{Window, WindowId};
+
+        struct WebViewApp {
+            title: String,
+            url: String,
+            window: Option<Window>,
+            webview: Option<wry::WebView>,
+            init_err: Option<String>,
+        }
+
+        impl ApplicationHandler for WebViewApp {
+            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+                if self.window.is_some() {
+                    return;
+                }
+                let mut attrs = Window::default_attributes();
+                attrs.title = self.title.clone();
+                attrs.inner_size = Some(LogicalSize::new(1180.0_f64, 780.0_f64).into());
+                let window = match event_loop.create_window(attrs) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        self.init_err = Some(format!("failed to create webview window: {e}"));
+                        event_loop.exit();
+                        return;
+                    }
+                };
+                match build_cockpit_webview(&self.url).build(&window) {
+                    Ok(wv) => {
+                        self.window = Some(window);
+                        self.webview = Some(wv);
+                    }
+                    Err(e) => {
+                        self.init_err = Some(format!("failed to build native webview: {e}"));
+                        event_loop.exit();
+                    }
+                }
+            }
+
+            fn window_event(
+                &mut self,
+                event_loop: &ActiveEventLoop,
+                _window_id: WindowId,
+                event: WindowEvent,
+            ) {
+                if matches!(event, WindowEvent::CloseRequested) {
+                    self.webview = None;
+                    self.window = None;
+                    event_loop.exit();
+                }
+            }
+        }
+
+        let event_loop = EventLoop::new()
+            .map_err(|e| format!("failed to create winit event loop: {e}"))?;
+        let mut app = WebViewApp {
+            title: window_title,
+            url: target_url,
+            window: None,
+            webview: None,
+            init_err: None,
+        };
+        event_loop
+            .run_app(&mut app)
+            .map_err(|e| format!("webview event loop error: {e}"))?;
+        if let Some(err) = app.init_err {
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "webview")]
+fn build_cockpit_webview<'a>(url: &str) -> wry::WebViewBuilder<'a> {
+    wry::WebViewBuilder::new()
+        .with_url(url)
+        .with_initialization_script(COCKPIT_IFRAME_BRIDGE_JS)
+        .with_ipc_handler(|req| {
+            tracing::debug!(body = %req.body(), "cockpit plugin webview IPC");
+        })
+        .with_new_window_req_handler(|target, _features| {
+            let _ = crate::plugins::open_url_in_browser(&target, false);
+            wry::NewWindowResponse::Deny
+        })
+}
+
+/// Optional `wry` WebView host launched via `--webview-url` subprocess (main thread safe)
+/// with automatic browser app-window fallback if spawning fails.
 #[cfg(feature = "webview")]
 pub fn spawn_plugin_webview(pkg: &str, url: &str) -> Result<(), String> {
-    let _ = (pkg, COCKPIT_IFRAME_BRIDGE_JS);
-    crate::plugins::open_url_in_browser(url, true)
+    let target_url = validate_webview_url(url)?;
+    let title = format!("Cockpit 360 — {pkg}");
+    if let Ok(exe) = std::env::current_exe()
+        && std::process::Command::new(exe)
+            .args(["--webview-url", target_url, "--webview-title", &title])
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    {
+        return Ok(());
+    }
+    crate::plugins::open_url_in_browser(target_url, true)
 }
 
 #[cfg(test)]
@@ -516,5 +669,16 @@ mod tests {
             "/static/branding.css"
         );
         assert_eq!(normalize_package_path("/manifests.json"), "/manifests.json");
+    }
+
+    #[test]
+    fn validates_webview_urls_safely() {
+        assert_eq!(
+            validate_webview_url(" http://127.0.0.1:9090/cockpit ").unwrap(),
+            "http://127.0.0.1:9090/cockpit"
+        );
+        assert!(validate_webview_url("https://localhost:9090").is_ok());
+        assert!(validate_webview_url("javascript:alert(1)").is_err());
+        assert!(validate_webview_url("file:///etc/passwd").is_err());
     }
 }

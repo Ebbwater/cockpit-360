@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Cockpit 360.app bundle builder for Apple Silicon macOS (run ON macOS).
+# Cockpit 360.app bundle builder for macOS (arm64 and x86_64; run ON macOS).
 #
 # Usage:
-#   bash deploy/mac/package.sh [--target-dir <dir>] [--skip-build] [--seed-profiles <path>]
+#   bash deploy/mac/package.sh [--target-dir <dir>] [--skip-build] [--seed-profiles <path>] [--rust-target <triple>] [--asset-name <zip>]
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "deploy/mac/package.sh must run on macOS (requires iconutil & ditto)." >&2
   exit 1
 fi
-for tool in cargo iconutil ditto python3 codesign; do
+for tool in cargo iconutil ditto python3 codesign shasum; do
   command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 1; }
 done
 
@@ -19,6 +19,8 @@ cd "$REPO"
 TARGET_DIR="$REPO/target"
 SKIP_BUILD=false
 SEED_PROFILES=""
+RUST_TARGET=""
+ASSET_NAME=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target-dir)
@@ -35,6 +37,16 @@ while [[ $# -gt 0 ]]; do
       SEED_PROFILES="$2"
       shift 2
       ;;
+    --rust-target)
+      [[ $# -ge 2 ]] || { echo "--rust-target requires a target triple" >&2; exit 1; }
+      RUST_TARGET="$2"
+      shift 2
+      ;;
+    --asset-name)
+      [[ $# -ge 2 ]] || { echo "--asset-name requires a filename" >&2; exit 1; }
+      ASSET_NAME="$2"
+      shift 2
+      ;;
     *)
       echo "unknown argument: $1" >&2
       exit 1
@@ -47,15 +59,31 @@ VERSION="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
 BUILD="$(date +%Y%m%d%H%M%S)"
 
 if [[ "$SKIP_BUILD" != true ]]; then
-  echo "== release build (cockpit-360 $VERSION)"
+  echo "== release build (cockpit-360 $VERSION${RUST_TARGET:+ [$RUST_TARGET]})"
+  BUILD_ARGS=(--release --locked --features webview -p cockpit-ui --target-dir "$TARGET_DIR")
+  if [[ -n "$RUST_TARGET" ]]; then
+    BUILD_ARGS+=(--target "$RUST_TARGET")
+  fi
   CARGO_INCREMENTAL=0 \
   CARGO_PROFILE_RELEASE_DEBUG=0 \
   CARGO_PROFILE_RELEASE_STRIP=symbols \
-    cargo build --release --locked -p cockpit-ui --target-dir "$TARGET_DIR"
+    cargo build "${BUILD_ARGS[@]}"
 fi
 
-BIN="$TARGET_DIR/release/cockpit-360"
+if [[ -n "$RUST_TARGET" ]]; then
+  BIN="$TARGET_DIR/$RUST_TARGET/release/cockpit-360"
+else
+  BIN="$TARGET_DIR/release/cockpit-360"
+fi
 [[ -x "$BIN" ]] || { echo "missing compiled binary at $BIN" >&2; exit 1; }
+
+if [[ -z "$ASSET_NAME" ]]; then
+  if [[ "$RUST_TARGET" == x86_64-apple-darwin ]] || [[ -z "$RUST_TARGET" && "$(uname -m)" == "x86_64" ]]; then
+    ASSET_NAME="Cockpit-360-macOS-x86_64.zip"
+  else
+    ASSET_NAME="Cockpit-360-macOS.zip"
+  fi
+fi
 
 OUT_DIR="$REPO/dist/mac"
 APP="$OUT_DIR/Cockpit 360.app"
@@ -113,7 +141,7 @@ EOF
 codesign -s - --deep --force "$APP"
 codesign --verify --deep --strict "$APP"
 
-ZIP="$OUT_DIR/Cockpit-360-macOS.zip"
+ZIP="$OUT_DIR/$ASSET_NAME"
 rm -f "$ZIP" "$ZIP.sha256"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 ( cd "$OUT_DIR" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256" )

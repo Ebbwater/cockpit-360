@@ -8,12 +8,13 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::backend::spawn_backend;
 use crate::cli::LaunchTarget;
 use crate::model::{
-    ConfirmAction, ConnectionPhase, HostSessionState, PendingAuthModal, PluginKind, UiCommand,
-    UiEvent, ViewTab,
+    ConfirmAction, ConnectionPhase, HostSessionState, PendingAuthModal, PluginKind,
+    SshHostKeyDecision, UiCommand, UiEvent, ViewTab,
 };
 use crate::profiles::{
     ConnectionProfile, SavedSessionEntry, SavedSessionState, TailscaleHost, TransportKind,
-    load_saved_profiles, load_saved_sessions, save_profiles, save_sessions,
+    UiPreferences, load_saved_profiles, load_saved_sessions, load_ui_preferences, save_profiles,
+    save_sessions, save_ui_preferences, upsert_profile,
 };
 use crate::secrets;
 use crate::theme::{CockpitPalette, StatusTone, ThemeMode, apply_theme};
@@ -46,11 +47,14 @@ pub struct CockpitApp {
     // Connection Manager state
     show_connect_dialog: bool,
     profiles: Vec<ConnectionProfile>,
+    editing_profile_id: Option<String>,
     draft_transport: TransportKind,
     draft_name: String,
     draft_ssh_target: String,
     draft_ssh_port: String,
     draft_ssh_key: String,
+    draft_ssh_pass: String,
+    draft_use_native_ssh: bool,
     draft_ws_url: String,
     draft_ws_user: String,
     draft_ws_pass: String,
@@ -73,6 +77,7 @@ pub struct CockpitApp {
     show_command_palette: bool,
     command_query: String,
     sidebar_open: bool,
+    terminal_font_size: f32,
 
     // Periodic refresh timers
     last_overview_poll: Instant,
@@ -108,25 +113,38 @@ impl CockpitApp {
         } else {
             SavedSessionState::default()
         };
+        let prefs = if allow_session_persistence {
+            load_ui_preferences()
+        } else {
+            UiPreferences::default()
+        };
+        let initial_theme = if prefs.dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
         let install_target = detect_install_target();
 
         let mut app = Self {
             cmd_tx,
             event_rx,
             repaint_ctx,
-            theme_mode: ThemeMode::Dark,
+            theme_mode: initial_theme,
             applied_theme_mode: None,
-            palette: CockpitPalette::for_mode(ThemeMode::Dark),
+            palette: CockpitPalette::for_mode(initial_theme),
             sessions: Vec::new(),
             active_session_id: None,
             next_session_id: 1,
             show_connect_dialog: launch.is_none(),
             profiles,
+            editing_profile_id: None,
             draft_transport: TransportKind::Ssh,
             draft_name: String::new(),
             draft_ssh_target: String::new(),
             draft_ssh_port: String::new(),
             draft_ssh_key: String::new(),
+            draft_ssh_pass: String::new(),
+            draft_use_native_ssh: false,
             draft_ws_url: "wss://localhost:9090".to_owned(),
             draft_ws_user: String::new(),
             draft_ws_pass: String::new(),
@@ -142,7 +160,8 @@ impl CockpitApp {
             draft_tailscale_user: String::new(),
             show_command_palette: false,
             command_query: String::new(),
-            sidebar_open: true,
+            sidebar_open: prefs.sidebar_open,
+            terminal_font_size: prefs.terminal_font_size,
             last_overview_poll: Instant::now(),
             last_process_poll: Instant::now(),
             terminal_focused: false,
@@ -215,7 +234,8 @@ impl CockpitApp {
         let id = self.next_session_id;
         self.next_session_id += 1;
 
-        let state = HostSessionState::new(id, profile.clone(), initial_tab, initial_unit);
+        let mut state = HostSessionState::new(id, profile.clone(), initial_tab, initial_unit);
+        state.terminal_font_size = self.terminal_font_size;
         self.sessions.push(state);
         self.active_session_id = Some(id);
         self.show_connect_dialog = false;
@@ -253,6 +273,92 @@ impl CockpitApp {
             active_index,
             entries,
         });
+    }
+
+    fn persist_preferences(&self) {
+        if !self.persist_sessions {
+            return;
+        }
+        save_ui_preferences(&UiPreferences {
+            dark_mode: self.theme_mode == ThemeMode::Dark,
+            sidebar_open: self.sidebar_open,
+            terminal_font_size: self.terminal_font_size,
+        });
+    }
+
+    fn load_profile_into_draft(&mut self, profile: &ConnectionProfile) {
+        self.draft_transport = profile.transport;
+        self.draft_name = profile.name.clone();
+        self.draft_ssh_target = profile.ssh_target.clone();
+        self.draft_ssh_port = profile.ssh_port.map(|p| p.to_string()).unwrap_or_default();
+        self.draft_ssh_key = profile.ssh_identity_file.clone();
+        self.draft_ssh_pass.clear();
+        self.draft_use_native_ssh = profile.use_native_ssh;
+        self.draft_ws_url = if profile.ws_url.is_empty() {
+            "wss://localhost:9090".to_owned()
+        } else {
+            profile.ws_url.clone()
+        };
+        self.draft_ws_user = profile.ws_username.clone();
+        self.draft_ws_pass.clear();
+        self.draft_accept_invalid_certs = profile.accept_invalid_certs;
+        self.draft_remember_password = profile.remember_password;
+        self.draft_save_profile = true;
+    }
+
+    fn build_draft_profile(&self) -> ConnectionProfile {
+        match self.draft_transport {
+            TransportKind::Ssh => {
+                let target = self.draft_ssh_target.trim().to_owned();
+                let name = if self.draft_name.trim().is_empty() {
+                    target.clone()
+                } else {
+                    self.draft_name.trim().to_owned()
+                };
+                let mut p = ConnectionProfile::new_ssh(
+                    name,
+                    target,
+                    self.draft_ssh_port.trim().parse().ok(),
+                );
+                p.ssh_identity_file = self.draft_ssh_key.trim().to_owned();
+                p.use_native_ssh = self.draft_use_native_ssh;
+                p.remember_password = self.draft_remember_password;
+                p
+            }
+            TransportKind::WebSocket => {
+                let url = self.draft_ws_url.trim().to_owned();
+                let name = if self.draft_name.trim().is_empty() {
+                    url.clone()
+                } else {
+                    self.draft_name.trim().to_owned()
+                };
+                let mut p = ConnectionProfile::new_ws(
+                    name,
+                    url,
+                    self.draft_ws_user.trim(),
+                    self.draft_accept_invalid_certs,
+                );
+                p.remember_password = self.draft_remember_password;
+                p
+            }
+            TransportKind::Local => {
+                let name = if self.draft_name.trim().is_empty() {
+                    "Localhost".to_owned()
+                } else {
+                    self.draft_name.trim().to_owned()
+                };
+                ConnectionProfile::new_local(name)
+            }
+        }
+    }
+
+    fn draft_password_for(&self, transport: TransportKind) -> Option<String> {
+        let raw = match transport {
+            TransportKind::Ssh => &self.draft_ssh_pass,
+            TransportKind::WebSocket => &self.draft_ws_pass,
+            TransportKind::Local => return None,
+        };
+        (!raw.is_empty()).then(|| raw.clone())
     }
 
     fn drain_events(&mut self) {
@@ -326,8 +432,14 @@ impl CockpitApp {
                         });
                     }
                     if auto_open_term {
+                        let tab_id = self
+                            .find_session_mut(session_id)
+                            .and_then(|s| s.active_terminal())
+                            .map(|t| t.id)
+                            .unwrap_or(1);
                         let _ = self.cmd_tx.send(UiCommand::OpenTerminal {
                             session_id,
+                            tab_id,
                             cols: 80,
                             rows: 24,
                             shell: None,
@@ -356,7 +468,10 @@ impl CockpitApp {
                     if let Some(s) = self.find_session_mut(session_id) {
                         s.phase = ConnectionPhase::Disconnected(reason.clone());
                         s.journal_streaming = false;
-                        s.terminal_open = false;
+                        for tab in &mut s.terminal_tabs {
+                            tab.open = false;
+                            tab.pid = None;
+                        }
                         s.plugin_pty_open = false;
                         s.status_banner = Some((reason, true));
                     }
@@ -481,6 +596,14 @@ impl CockpitApp {
                             let mut total_rx = 0.0f64;
                             let mut total_tx = 0.0f64;
                             for (name, &(rx, tx)) in &net_rates {
+                                push_sample(
+                                    s.net_iface_rx_history.entry(name.clone()).or_default(),
+                                    rx as f32,
+                                );
+                                push_sample(
+                                    s.net_iface_tx_history.entry(name.clone()).or_default(),
+                                    tx as f32,
+                                );
                                 if name != "lo" {
                                     total_rx += rx;
                                     total_tx += tx;
@@ -570,6 +693,8 @@ impl CockpitApp {
                     mounts,
                     block_devices,
                     fstab,
+                    lvm_volumes,
+                    md_arrays,
                     storage_logs,
                     interfaces,
                     routes,
@@ -581,6 +706,8 @@ impl CockpitApp {
                         s.mounts = mounts;
                         s.block_devices = block_devices;
                         s.fstab_entries = fstab;
+                        s.lvm_volumes = lvm_volumes;
+                        s.md_arrays = md_arrays;
                         s.storage_logs = storage_logs;
                         s.interfaces = interfaces;
                         s.routes = routes;
@@ -704,31 +831,46 @@ impl CockpitApp {
                         }
                     }
                 }
-                UiEvent::TerminalOpened { session_id, pid } => {
-                    if let Some(s) = self.find_session_mut(session_id) {
-                        s.terminal.reset();
-                        s.terminal_open = true;
-                        s.terminal_pid = pid;
+                UiEvent::TerminalOpened {
+                    session_id,
+                    tab_id,
+                    pid,
+                } => {
+                    if let Some(s) = self.find_session_mut(session_id)
+                        && let Some(tab) = s.find_terminal_mut(tab_id)
+                    {
+                        tab.terminal.reset();
+                        tab.open = true;
+                        tab.pid = pid;
                     }
                 }
-                UiEvent::TerminalOutput { session_id, bytes } => {
-                    if let Some(s) = self.find_session_mut(session_id) {
-                        s.terminal.process_bytes(&bytes);
+                UiEvent::TerminalOutput {
+                    session_id,
+                    tab_id,
+                    bytes,
+                } => {
+                    if let Some(s) = self.find_session_mut(session_id)
+                        && let Some(tab) = s.find_terminal_mut(tab_id)
+                    {
+                        tab.terminal.process_bytes(&bytes);
                     }
                 }
                 UiEvent::TerminalClosed {
                     session_id,
+                    tab_id,
                     exit_status,
                     message,
                 } => {
-                    if let Some(s) = self.find_session_mut(session_id) {
-                        s.terminal_open = false;
-                        s.terminal_pid = None;
+                    if let Some(s) = self.find_session_mut(session_id)
+                        && let Some(tab) = s.find_terminal_mut(tab_id)
+                    {
+                        tab.open = false;
+                        tab.pid = None;
                         if let Some(m) = message {
-                            s.terminal
+                            tab.terminal
                                 .process_bytes(format!("\r\n[session closed: {m}]\r\n").as_bytes());
                         } else if let Some(code) = exit_status {
-                            s.terminal
+                            tab.terminal
                                 .process_bytes(format!("\r\n[process exited: {code}]\r\n").as_bytes());
                         }
                     }
@@ -762,6 +904,12 @@ impl CockpitApp {
                     if let Some(s) = self.find_session_mut(session_id) {
                         s.auth_input.clear();
                         s.pending_auth = Some(PendingAuthModal::Authorize(challenge));
+                    }
+                }
+                UiEvent::SshHostKeyPrompt { session_id, prompt } => {
+                    if let Some(s) = self.find_session_mut(session_id) {
+                        s.auth_input.clear();
+                        s.pending_auth = Some(PendingAuthModal::SshHostKey(prompt));
                     }
                 }
                 UiEvent::PluginsDiscovered {
@@ -901,6 +1049,11 @@ impl CockpitApp {
     }
 
     fn render_top_bar(&mut self, ui: &mut egui::Ui) {
+        let mut toggle_drawer = false;
+        let drawer_open = self
+            .active_session_id
+            .and_then(|id| self.sessions.iter().find(|s| s.id == id))
+            .is_some_and(|s| s.phase == ConnectionPhase::Connected && s.terminal_drawer_open);
         let masthead_frame = Frame::new()
             .fill(self.palette.masthead_bg)
             .stroke(Stroke::new(1.0, self.palette.border))
@@ -914,6 +1067,7 @@ impl CockpitApp {
                         && sidebar_toggle_button(ui, &self.palette, self.sidebar_open).clicked()
                     {
                         self.sidebar_open = !self.sidebar_open;
+                        self.persist_preferences();
                     }
 
                     // Brand mark (Cockpit 360 orbital icon + title)
@@ -1008,6 +1162,18 @@ impl CockpitApp {
                     }
 
                     let mut show_controls = |ui: &mut egui::Ui| {
+                        if let Some(id) = self.active_session_id
+                            && self
+                                .sessions
+                                .iter()
+                                .any(|s| s.id == id && s.phase == ConnectionPhase::Connected)
+                            && ui
+                                .selectable_label(drawer_open, "Drawer")
+                                .on_hover_text("Toggle dockable bottom terminal (Ctrl+`)")
+                                .clicked()
+                        {
+                            toggle_drawer = true;
+                        }
                         let (upd_label, upd_color) = match &self.app_update_status {
                             AppUpdateStatus::Available(rel) => (
                                 format!("Update v{}", rel.version),
@@ -1046,6 +1212,7 @@ impl CockpitApp {
                         };
                         if ui.small_button(theme_label).clicked() {
                             self.theme_mode = self.theme_mode.toggle();
+                            self.persist_preferences();
                         }
 
                         if ui
@@ -1101,11 +1268,46 @@ impl CockpitApp {
                     }
                 });
             });
+
+        if toggle_drawer {
+            self.toggle_terminal_drawer();
+        }
+    }
+
+    fn toggle_terminal_drawer(&mut self) {
+        let Some(id) = self.active_session_id else {
+            return;
+        };
+        let mut open_cmd: Option<UiCommand> = None;
+        if let Some(s) = self.find_session_mut(id)
+            && s.phase == ConnectionPhase::Connected
+        {
+            s.terminal_drawer_open = !s.terminal_drawer_open;
+            if s.terminal_drawer_open
+                && let Some(tab) = s.active_terminal_mut()
+                && !tab.open
+            {
+                let (cols, rows) = tab.terminal.size();
+                open_cmd = Some(UiCommand::OpenTerminal {
+                    session_id: id,
+                    tab_id: tab.id,
+                    cols,
+                    rows,
+                    shell: None,
+                });
+            }
+        }
+        if let Some(cmd) = open_cmd {
+            let _ = self.cmd_tx.send(cmd);
+        }
     }
 
     fn render_connect_modal(&mut self, ctx: &egui::Context) {
         let mut open = self.show_connect_dialog;
         let mut trigger_connect: Option<(ConnectionProfile, Option<String>, bool)> = None;
+        let mut save_only_profile: Option<(ConnectionProfile, Option<String>)> = None;
+        let mut edit_profile: Option<ConnectionProfile> = None;
+        let mut cancel_edit = false;
         let mut delete_profile_id: Option<String> = None;
 
         let vp = ctx.viewport_rect();
@@ -1136,7 +1338,14 @@ impl CockpitApp {
                                 .min_widths(230.0, 230.0),
                             |ui, pane| {
                             if pane == 0 {
-                                ui.heading("New Connection");
+                                ui.horizontal_wrapped(|ui| {
+                                    if self.editing_profile_id.is_some() {
+                                        ui.heading("Edit Connection");
+                                        badge_chip(ui, &self.palette, "EDITING", StatusTone::Accent);
+                                    } else {
+                                        ui.heading("New Connection");
+                                    }
+                                });
                                 ui.add_space(6.0);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.selectable_value(
@@ -1206,6 +1415,32 @@ impl CockpitApp {
                                                     .hint_text("~/.ssh/id_ed25519"),
                                                 )
                                                 .labelled_by(key_lbl.id);
+                                                ui.end_row();
+
+                                                let pass_lbl = ui.label("Password (opt):");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut self.draft_ssh_pass,
+                                                    )
+                                                    .password(true)
+                                                    .desired_width(field_w)
+                                                    .hint_text("optional SSH password"),
+                                                )
+                                                .labelled_by(pass_lbl.id);
+                                                ui.end_row();
+
+                                                ui.label("");
+                                                ui.checkbox(
+                                                    &mut self.draft_use_native_ssh,
+                                                    "Use built-in Rust SSH (bypass system ssh)",
+                                                );
+                                                ui.end_row();
+
+                                                ui.label("");
+                                                ui.checkbox(
+                                                    &mut self.draft_remember_password,
+                                                    "Remember password (OS keychain)",
+                                                );
                                                 ui.end_row();
                                             }
                                             TransportKind::WebSocket => {
@@ -1280,56 +1515,30 @@ impl CockpitApp {
                                     TransportKind::Local => true,
                                 };
                                 ui.add_enabled_ui(can_connect, |ui| {
-                                    if primary_button(ui, &self.palette, "Connect").clicked() {
-                                        let profile = match self.draft_transport {
-                                            TransportKind::Ssh => {
-                                                let target =
-                                                    self.draft_ssh_target.trim().to_owned();
-                                                let name = if self.draft_name.trim().is_empty() {
-                                                    target.clone()
-                                                } else {
-                                                    self.draft_name.trim().to_owned()
-                                                };
-                                                let mut p = ConnectionProfile::new_ssh(
-                                                    name,
-                                                    target,
-                                                    self.draft_ssh_port.trim().parse().ok(),
-                                                );
-                                                p.ssh_identity_file =
-                                                    self.draft_ssh_key.trim().to_owned();
-                                                p
-                                            }
-                                            TransportKind::WebSocket => {
-                                                let url = self.draft_ws_url.trim().to_owned();
-                                                let name = if self.draft_name.trim().is_empty() {
-                                                    url.clone()
-                                                } else {
-                                                    self.draft_name.trim().to_owned()
-                                                };
-                                                let mut p = ConnectionProfile::new_ws(
-                                                    name,
-                                                    url,
-                                                    self.draft_ws_user.trim(),
-                                                    self.draft_accept_invalid_certs,
-                                                );
-                                                p.remember_password =
-                                                    self.draft_remember_password;
-                                                p
-                                            }
-                                            TransportKind::Local => {
-                                                let name = if self.draft_name.trim().is_empty() {
-                                                    "Localhost".to_owned()
-                                                } else {
-                                                    self.draft_name.trim().to_owned()
-                                                };
-                                                ConnectionProfile::new_local(name)
-                                            }
+                                    ui.horizontal_wrapped(|ui| {
+                                        let connect_lbl = if self.editing_profile_id.is_some() {
+                                            "Save & Connect"
+                                        } else {
+                                            "Connect"
                                         };
-                                        let pass = (!self.draft_ws_pass.is_empty())
-                                            .then(|| self.draft_ws_pass.clone());
-                                        trigger_connect =
-                                            Some((profile, pass, self.draft_save_profile));
-                                    }
+                                        if primary_button(ui, &self.palette, connect_lbl).clicked() {
+                                            let profile = self.build_draft_profile();
+                                            let pass = self.draft_password_for(profile.transport);
+                                            trigger_connect =
+                                                Some((profile, pass, self.draft_save_profile));
+                                        }
+                                        if self.editing_profile_id.is_some() {
+                                            if ui.button("Save Profile").clicked() {
+                                                let profile = self.build_draft_profile();
+                                                let pass =
+                                                    self.draft_password_for(profile.transport);
+                                                save_only_profile = Some((profile, pass));
+                                            }
+                                            if ui.button("Cancel Edit").clicked() {
+                                                cancel_edit = true;
+                                            }
+                                        }
+                                    });
                                 });
                             } else {
                                 ui.heading("Saved Profiles");
@@ -1367,6 +1576,9 @@ impl CockpitApp {
                                                         trigger_connect =
                                                             Some((p.clone(), pass, false));
                                                     }
+                                                }
+                                                if ui.small_button("Edit").clicked() {
+                                                    edit_profile = Some(p.clone());
                                                 }
                                                 if ui.small_button("Del").clicked() {
                                                     delete_profile_id = Some(p.id.clone());
@@ -1506,18 +1718,65 @@ impl CockpitApp {
 
         self.show_connect_dialog = open;
 
+        if cancel_edit {
+            self.editing_profile_id = None;
+        }
+        if let Some(p) = edit_profile {
+            self.editing_profile_id = Some(p.id.clone());
+            self.load_profile_into_draft(&p);
+        }
+
         if let Some(id) = delete_profile_id {
             self.profiles.retain(|p| p.id != id);
-            secrets::delete_password(&id);
-            save_profiles(&self.profiles);
+            if self.editing_profile_id.as_deref() == Some(id.as_str()) {
+                self.editing_profile_id = None;
+            }
+            if self.persist_sessions {
+                secrets::delete_password(&id);
+                save_profiles(&self.profiles);
+            }
+        }
+
+        if let Some((profile, password)) = save_only_profile {
+            let old_id = self.editing_profile_id.take();
+            if let Some(ref prev_id) = old_id
+                && *prev_id != profile.id
+                && self.persist_sessions
+            {
+                if password.is_none()
+                    && profile.remember_password
+                    && let Some(existing_pw) = secrets::load_password(prev_id)
+                {
+                    secrets::store_password(&profile.id, &existing_pw);
+                }
+                secrets::delete_password(prev_id);
+            }
+            if self.persist_sessions {
+                if let Some(ref pw) = password
+                    && profile.remember_password
+                {
+                    secrets::store_password(&profile.id, pw);
+                } else if !profile.remember_password {
+                    secrets::delete_password(&profile.id);
+                }
+            }
+            upsert_profile(&mut self.profiles, old_id.as_deref(), profile);
+            if self.persist_sessions {
+                save_profiles(&self.profiles);
+            }
+            self.draft_ssh_pass.clear();
+            self.draft_ws_pass.clear();
         }
 
         if let Some((profile, password, should_save)) = trigger_connect {
+            let old_id = self.editing_profile_id.take();
             if should_save {
-                self.profiles.retain(|p| p.id != profile.id);
-                self.profiles.push(profile.clone());
-                save_profiles(&self.profiles);
+                upsert_profile(&mut self.profiles, old_id.as_deref(), profile.clone());
+                if self.persist_sessions {
+                    save_profiles(&self.profiles);
+                }
             }
+            self.draft_ssh_pass.clear();
             self.draft_ws_pass.clear();
             self.start_connection(profile, password, ViewTab::Overview, None);
         }
@@ -1536,14 +1795,20 @@ impl CockpitApp {
         };
 
         let mut submitted: Option<String> = None;
+        let mut hk_decision: Option<SshHostKeyDecision> = None;
         let mut cancelled = false;
 
         let vp = ctx.viewport_rect();
         let max_modal_w = (vp.width() - 32.0).max(260.0);
         let max_modal_h = (vp.height() - 40.0).max(200.0);
         let input_w = 280.0f32.min((max_modal_w - 40.0).max(180.0));
+        let title = if matches!(modal, PendingAuthModal::SshHostKey(_)) {
+            "Verify SSH Host Key"
+        } else {
+            "Authentication Required"
+        };
 
-        egui::Window::new("Authentication Required")
+        egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
             .max_size([max_modal_w, max_modal_h])
@@ -1598,20 +1863,73 @@ impl CockpitApp {
                             submitted = Some(session.auth_input.clone());
                         }
                     }
+                    PendingAuthModal::SshHostKey(hk) => {
+                        if let Some(line) = hk.changed_line {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "WARNING: Remote host key has changed (known_hosts line {line}). Only continue if you intentionally reinstalled or re-keyed this server."
+                                    ))
+                                    .color(palette.danger),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(4.0);
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    "The authenticity of this SSH host cannot be verified yet.",
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(4.0);
+                        }
+                        ui.label(format!("Host: {}:{}", hk.host, hk.port));
+                        ui.label(format!("Algorithm: {}", hk.algorithm));
+                        ui.monospace(&hk.fingerprint);
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if hk.changed_line.is_none() {
+                                if primary_button(ui, &palette, "Trust & Save").clicked() {
+                                    hk_decision = Some(SshHostKeyDecision::TrustAndSave);
+                                }
+                            } else if ui.button("Trust Anyway").clicked() {
+                                hk_decision = Some(SshHostKeyDecision::TrustAndSave);
+                            }
+                            if ui.button("Accept Once").clicked() {
+                                hk_decision = Some(SshHostKeyDecision::AcceptOnce);
+                            }
+                            if ui.button("Reject").clicked() {
+                                hk_decision = Some(SshHostKeyDecision::Reject);
+                            }
+                        });
+                    }
                 }
 
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if primary_button(ui, &palette, "Authenticate").clicked() {
-                        submitted = Some(session.auth_input.clone());
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancelled = true;
-                    }
-                });
+                if !matches!(modal, PendingAuthModal::SshHostKey(_)) {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if primary_button(ui, &palette, "Authenticate").clicked() {
+                            submitted = Some(session.auth_input.clone());
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancelled = true;
+                        }
+                    });
+                }
             });
 
-        if let Some(reply) = submitted {
+        if let Some(decision) = hk_decision {
+            session.pending_auth = None;
+            session.auth_input.clear();
+            if let PendingAuthModal::SshHostKey(hk) = modal {
+                let _ = self.cmd_tx.send(UiCommand::RespondSshHostKey {
+                    session_id: id,
+                    cookie: hk.cookie,
+                    decision,
+                });
+            }
+        } else if let Some(reply) = submitted {
             session.pending_auth = None;
             session.auth_input.clear();
             match modal {
@@ -1628,12 +1946,22 @@ impl CockpitApp {
                         response: reply,
                     });
                 }
+                PendingAuthModal::SshHostKey(_) => {}
             }
         } else if cancelled {
             session.pending_auth = None;
             session.auth_input.clear();
-            if matches!(modal, PendingAuthModal::Superuser(_)) {
-                let _ = self.cmd_tx.send(UiCommand::ElevateStop { session_id: id });
+            match modal {
+                PendingAuthModal::Superuser(_) => {
+                    let _ = self.cmd_tx.send(UiCommand::ElevateStop { session_id: id });
+                }
+                PendingAuthModal::Authorize(ch) => {
+                    let _ = self.cmd_tx.send(UiCommand::CancelAuthorize {
+                        session_id: id,
+                        cookie: ch.cookie,
+                    });
+                }
+                PendingAuthModal::SshHostKey(_) => {}
             }
         }
     }
@@ -1682,6 +2010,11 @@ impl CockpitApp {
                 "Confirm Delete User",
                 username.as_str(),
                 "Delete Account",
+            ),
+            ConfirmAction::DeletePath { path, .. } => (
+                "Confirm Delete Path",
+                path.as_str(),
+                "Delete Permanently",
             ),
         };
 
@@ -1746,6 +2079,13 @@ impl CockpitApp {
                     let _ = self.cmd_tx.send(UiCommand::DeleteUser {
                         session_id: id,
                         username,
+                    });
+                }
+                ConfirmAction::DeletePath { dir, path } => {
+                    let _ = self.cmd_tx.send(UiCommand::DeletePath {
+                        session_id: id,
+                        dir,
+                        path,
                     });
                 }
             }
@@ -1970,6 +2310,7 @@ impl CockpitApp {
         let mut jump_plugin: Option<String> = None;
 
         let vp_w = ui.ctx().viewport_rect().width();
+        let vp_h = ui.ctx().viewport_rect().height();
         let max_sidebar_w = (vp_w * 0.36).clamp(148.0, 320.0);
         let default_sidebar_w = (if vp_w < 900.0 { 164.0f32 } else { 200.0f32 }).min(max_sidebar_w);
         let sidebar_frame = Frame::new()
@@ -2199,11 +2540,77 @@ impl CockpitApp {
         let mut switch_to_tab: Option<ViewTab> = None;
         let mut open_file_path: Option<String> = None;
         let mut open_dir_path: Option<String> = None;
+        let mut updated_term_font: Option<f32> = None;
 
         let central_pad = if vp_w < 780.0 { 10 } else { 16 };
         let central_frame = Frame::new()
             .fill(self.palette.canvas_bg)
             .inner_margin(Margin::same(central_pad));
+
+        let show_drawer = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .is_some_and(|s| {
+                s.phase == ConnectionPhase::Connected
+                    && s.terminal_drawer_open
+                    && s.active_tab != ViewTab::Terminal
+            });
+        let drawer_default_h = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| s.terminal_drawer_height)
+            .unwrap_or(240.0)
+            .clamp(120.0, (vp_h * 0.55).max(160.0));
+        if show_drawer {
+            let drawer_frame = Frame::new()
+                .fill(self.palette.sidebar_bg)
+                .stroke(Stroke::new(1.0, self.palette.border))
+                .inner_margin(Margin::symmetric(12, 8));
+            let panel_resp = egui::Panel::bottom("docked_terminal_drawer")
+                .resizable(true)
+                .default_size(drawer_default_h)
+                .size_range(120.0..=(vp_h * 0.65).max(180.0))
+                .frame(drawer_frame)
+                .show(ui, |ui| {
+                    let mut maximize = false;
+                    let mut hide_drawer = false;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong("Docked Terminal");
+                        badge_chip(ui, &self.palette, "Ctrl+`", StatusTone::Neutral);
+                        if ui.small_button("Maximize").clicked() {
+                            maximize = true;
+                        }
+                        if ui.small_button("Hide").clicked() {
+                            hide_drawer = true;
+                        }
+                    });
+                    ui.add_space(4.0);
+                    if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+                        let prev_font = session.terminal_font_size;
+                        views::render_terminal_drawer(
+                            ui,
+                            &self.palette,
+                            session,
+                            &mut self.terminal_focused,
+                            &mut pending_cmds,
+                        );
+                        if (session.terminal_font_size - prev_font).abs() > f32::EPSILON {
+                            updated_term_font = Some(session.terminal_font_size);
+                        }
+                        if hide_drawer {
+                            session.terminal_drawer_open = false;
+                        }
+                    }
+                    if maximize {
+                        switch_to_tab = Some(ViewTab::Terminal);
+                    }
+                });
+            if let Some(session) = self.find_session_mut(session_id) {
+                session.terminal_drawer_height = panel_resp.response.rect.height().max(120.0);
+            }
+        }
 
         egui::CentralPanel::default()
             .frame(central_frame)
@@ -2274,6 +2681,7 @@ impl CockpitApp {
                     ConnectionPhase::Connected => {}
                 }
 
+                let prev_term_font = session.terminal_font_size;
                 match session.active_tab {
                     ViewTab::Overview => {
                         let nav = views::render_overview(
@@ -2351,7 +2759,18 @@ impl CockpitApp {
                         }
                     }
                 }
+                if (session.terminal_font_size - prev_term_font).abs() > f32::EPSILON {
+                    updated_term_font = Some(session.terminal_font_size);
+                }
             });
+
+        if let Some(sz) = updated_term_font {
+            self.terminal_font_size = sz;
+            for s in &mut self.sessions {
+                s.terminal_font_size = sz;
+            }
+            self.persist_preferences();
+        }
 
         for cmd in pending_cmds {
             let _ = self.cmd_tx.send(cmd);
@@ -2439,14 +2858,20 @@ impl CockpitApp {
                             refresh_metadata: false,
                         });
                     }
-                    ViewTab::Terminal if !s.terminal_open => {
-                        let (cols, rows) = s.terminal.size();
-                        cmds.push(UiCommand::OpenTerminal {
-                            session_id,
-                            cols,
-                            rows,
-                            shell: None,
-                        });
+                    ViewTab::Terminal => {
+                        if let Some(tab) = s.active_terminal_mut()
+                            && !tab.open
+                        {
+                            let tab_id = tab.id;
+                            let (cols, rows) = tab.terminal.size();
+                            cmds.push(UiCommand::OpenTerminal {
+                                session_id,
+                                tab_id,
+                                cols,
+                                rows,
+                                shell: None,
+                            });
+                        }
                     }
                     ViewTab::Files => {
                         if s.dir_entries.is_empty() {
@@ -2494,6 +2919,9 @@ impl eframe::App for CockpitApp {
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::K)) {
             self.show_command_palette = !self.show_command_palette;
             self.command_query.clear();
+        }
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Backtick)) {
+            self.toggle_terminal_drawer();
         }
 
         self.drain_events();

@@ -1,10 +1,10 @@
 use egui::{Grid, RichText, ScrollArea, Ui};
 
-use crate::model::{HostSessionState, UiCommand};
+use crate::model::{ConfirmAction, HostSessionState, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    SplitConfig, badge_chip, card_frame, cockpit_card, format_bytes, hscroll_table, page_header,
-    primary_button, responsive_split, status_pill, wide_or_vscroll,
+    SplitConfig, badge_chip, card_frame, cockpit_card, danger_button, format_bytes,
+    hscroll_table, page_header, primary_button, responsive_split, status_pill, wide_or_vscroll,
 };
 
 pub fn render_files(
@@ -104,8 +104,42 @@ pub fn render_files(
                         );
                     },
                     |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut session.new_file_name)
+                                    .desired_width(140.0)
+                                    .hint_text("new_file_or_dir"),
+                            );
+                            let name_ok = !session.new_file_name.trim().is_empty()
+                                && !session.new_file_name.contains('/');
+                            ui.add_enabled_ui(name_ok, |ui| {
+                                if ui.small_button("+ File").clicked() {
+                                    let name = session.new_file_name.trim().to_owned();
+                                    let target = join_posix_path(&session.dir_path, &name);
+                                    session.new_file_name.clear();
+                                    session.file_path_input = target.clone();
+                                    session.file_selected_path = target.clone();
+                                    cmds.push(UiCommand::CreateFile {
+                                        session_id: session.id,
+                                        dir: session.dir_path.clone(),
+                                        path: target,
+                                    });
+                                }
+                                if ui.small_button("+ Folder").clicked() {
+                                    let name = session.new_file_name.trim().to_owned();
+                                    let target = join_posix_path(&session.dir_path, &name);
+                                    session.new_file_name.clear();
+                                    cmds.push(UiCommand::CreateDir {
+                                        session_id: session.id,
+                                        dir: session.dir_path.clone(),
+                                        path: target,
+                                    });
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
                         let dir_h = if wide {
-                            (ui.available_height() - 4.0).max(140.0)
+                            (ui.available_height() - 102.0).max(120.0)
                         } else {
                             narrow_dir_h
                         };
@@ -116,13 +150,14 @@ pub fn render_files(
                                 hscroll_table(ui, "files_dir_hscroll", |ui| {
                                     Grid::new("files_dir_grid")
                                         .striped(true)
-                                        .num_columns(4)
+                                        .num_columns(5)
                                         .spacing([10.0, 5.0])
                                         .show(ui, |ui| {
                                             ui.strong("Name");
                                             ui.strong("Type");
                                             ui.strong("Size");
                                             ui.strong("Mode");
+                                            ui.strong("Ops");
                                             ui.end_row();
                                             for entry in &session.dir_entries {
                                                 if !session.show_hidden_files
@@ -138,7 +173,13 @@ pub fn render_files(
                                                 {
                                                     continue;
                                                 }
+                                                let joined = join_posix_path(
+                                                    &session.dir_path,
+                                                    &entry.name,
+                                                );
                                                 let is_dir = entry.kind == "directory";
+                                                let is_sel =
+                                                    session.file_selected_path == joined;
                                                 let name_rt = if is_dir {
                                                     RichText::new(format!("{}/", entry.name))
                                                         .strong()
@@ -146,23 +187,25 @@ pub fn render_files(
                                                 } else {
                                                     RichText::new(&entry.name)
                                                 };
-                                                if ui.selectable_label(false, name_rt).clicked() {
-                                                    let joined = join_posix_path(
-                                                        &session.dir_path,
-                                                        &entry.name,
-                                                    );
+                                                if ui.selectable_label(is_sel, name_rt).clicked() {
+                                                    session.file_selected_path = joined.clone();
+                                                    session.file_rename_to = entry.name.clone();
+                                                    if session.file_transfer_local_path.is_empty() {
+                                                        session.file_transfer_local_path =
+                                                            format!("~/Downloads/{}", entry.name);
+                                                    }
                                                     if is_dir {
                                                         session.dir_path = joined.clone();
                                                         session.dir_loading = true;
                                                         cmds.push(UiCommand::ListDir {
                                                             session_id: session.id,
-                                                            path: joined,
+                                                            path: joined.clone(),
                                                         });
                                                     } else {
                                                         session.file_path_input = joined.clone();
                                                         cmds.push(UiCommand::ReadFile {
                                                             session_id: session.id,
-                                                            path: joined,
+                                                            path: joined.clone(),
                                                         });
                                                     }
                                                 }
@@ -187,11 +230,113 @@ pub fn render_files(
                                                         .size(11.5)
                                                         .color(palette.text_muted),
                                                 );
+                                                if ui.small_button("Sel").clicked() {
+                                                    session.file_selected_path = joined;
+                                                    session.file_rename_to = entry.name.clone();
+                                                    session.file_transfer_local_path =
+                                                        format!("~/Downloads/{}", entry.name);
+                                                }
                                                 ui.end_row();
                                             }
                                         });
                                 });
                             });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        let target_path = if session.file_selected_path.is_empty() {
+                            session.file_path_input.clone()
+                        } else {
+                            session.file_selected_path.clone()
+                        };
+                        ui.small(
+                            RichText::new(format!("Target: {target_path}"))
+                                .color(palette.text_secondary),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut session.file_rename_to)
+                                    .desired_width(130.0)
+                                    .hint_text("new name or path"),
+                            );
+                            if ui.small_button("Rename").clicked()
+                                && !target_path.is_empty()
+                                && !session.file_rename_to.trim().is_empty()
+                            {
+                                let new_name = session.file_rename_to.trim();
+                                let dest = if new_name.starts_with('/') {
+                                    new_name.to_owned()
+                                } else {
+                                    join_posix_path(&session.dir_path, new_name)
+                                };
+                                cmds.push(UiCommand::RenamePath {
+                                    session_id: session.id,
+                                    dir: session.dir_path.clone(),
+                                    old_path: target_path.clone(),
+                                    new_path: dest,
+                                });
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut session.file_chmod_input)
+                                    .desired_width(58.0)
+                                    .hint_text("0644"),
+                            );
+                            if ui.small_button("Chmod").clicked()
+                                && !target_path.is_empty()
+                                && !session.file_chmod_input.trim().is_empty()
+                            {
+                                cmds.push(UiCommand::ChmodPath {
+                                    session_id: session.id,
+                                    dir: session.dir_path.clone(),
+                                    path: target_path.clone(),
+                                    mode: session.file_chmod_input.clone(),
+                                });
+                            }
+                            if !target_path.is_empty()
+                                && target_path != "/"
+                                && danger_button(ui, palette, "Delete").clicked()
+                            {
+                                session.pending_confirm = Some(ConfirmAction::DeletePath {
+                                    dir: session.dir_path.clone(),
+                                    path: target_path.clone(),
+                                });
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut session.file_transfer_local_path)
+                                    .desired_width(175.0)
+                                    .hint_text("~/Downloads/file.txt"),
+                            );
+                            let local_ready = !session.file_transfer_local_path.trim().is_empty();
+                            ui.add_enabled_ui(local_ready, |ui| {
+                                if ui.small_button("Upload").clicked() {
+                                    let local = session.file_transfer_local_path.trim();
+                                    let fname = std::path::Path::new(local)
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("uploaded.bin");
+                                    let remote_dest = join_posix_path(&session.dir_path, fname);
+                                    cmds.push(UiCommand::UploadFile {
+                                        session_id: session.id,
+                                        dir: session.dir_path.clone(),
+                                        local_path: local.to_owned(),
+                                        remote_path: remote_dest,
+                                    });
+                                }
+                                if ui.small_button("Download").clicked() && !target_path.is_empty() {
+                                    cmds.push(UiCommand::DownloadFile {
+                                        session_id: session.id,
+                                        remote_path: target_path.clone(),
+                                        local_path: session
+                                            .file_transfer_local_path
+                                            .trim()
+                                            .to_owned(),
+                                    });
+                                }
+                            });
+                        });
                     },
                 );
             } else {

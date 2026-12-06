@@ -14,6 +14,7 @@ russh = ["dep:russh"]
 base64.workspace = true
 bytes.workspace = true
 cockpit-proto = { path = "../cockpit-proto" }
+dirs.workspace = true
 futures-util.workspace = true
 http.workspace = true
 russh = { version = "0.65", optional = true }

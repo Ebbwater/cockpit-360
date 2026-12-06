@@ -46,6 +46,8 @@ pub struct ConnectionProfile {
     pub accept_invalid_certs: bool,
     #[serde(default = "default_true")]
     pub remember_password: bool,
+    #[serde(default)]
+    pub use_native_ssh: bool,
 }
 
 impl ConnectionProfile {
@@ -67,6 +69,7 @@ impl ConnectionProfile {
             ws_username: String::new(),
             accept_invalid_certs: false,
             remember_password: true,
+            use_native_ssh: false,
         }
     }
 
@@ -89,6 +92,7 @@ impl ConnectionProfile {
             ws_username: username.into(),
             accept_invalid_certs,
             remember_password: true,
+            use_native_ssh: false,
         }
     }
 
@@ -104,6 +108,7 @@ impl ConnectionProfile {
             ws_username: String::new(),
             accept_invalid_certs: false,
             remember_password: true,
+            use_native_ssh: false,
         }
     }
 
@@ -189,6 +194,90 @@ impl Default for SavedSessionState {
             active_index: 0,
             entries: Vec::new(),
         }
+    }
+}
+
+fn default_terminal_font_size() -> f32 {
+    13.5
+}
+
+/// Persisted UI layout/theme preferences stored in `preferences.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiPreferences {
+    #[serde(default = "default_true")]
+    pub dark_mode: bool,
+    #[serde(default = "default_true")]
+    pub sidebar_open: bool,
+    #[serde(default = "default_terminal_font_size")]
+    pub terminal_font_size: f32,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            dark_mode: true,
+            sidebar_open: true,
+            terminal_font_size: 13.5,
+        }
+    }
+}
+
+fn preferences_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("cockpit-360").join("preferences.json"))
+}
+
+pub fn load_ui_preferences() -> UiPreferences {
+    let Some(path) = preferences_path() else {
+        return UiPreferences::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return UiPreferences::default();
+    };
+    let mut prefs: UiPreferences = serde_json::from_str(&raw).unwrap_or_default();
+    prefs.terminal_font_size = prefs.terminal_font_size.clamp(10.0, 22.0);
+    prefs
+}
+
+pub fn save_ui_preferences(prefs: &UiPreferences) {
+    let Some(path) = preferences_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(prefs) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Updates an existing profile in place when `editing_id` matches, or upserts by `updated.id`.
+pub fn upsert_profile(
+    profiles: &mut Vec<ConnectionProfile>,
+    editing_id: Option<&str>,
+    updated: ConnectionProfile,
+) {
+    if let Some(old_id) = editing_id
+        && let Some(pos) = profiles.iter().position(|p| p.id == old_id)
+    {
+        let new_id = updated.id.clone();
+        profiles[pos] = updated;
+        if new_id != old_id {
+            let mut idx = 0;
+            while idx < profiles.len() {
+                if idx != pos && profiles[idx].id == new_id {
+                    profiles.remove(idx);
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+        return;
+    }
+
+    if let Some(pos) = profiles.iter().position(|p| p.id == updated.id) {
+        profiles[pos] = updated;
+    } else {
+        profiles.push(updated);
     }
 }
 
@@ -446,5 +535,30 @@ mod tests {
         let json = serde_json::to_string_pretty(&state).unwrap();
         let parsed: SavedSessionState = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, state);
+    }
+
+    #[test]
+    fn upserts_edited_profile_in_place_and_roundtrips_preferences() {
+        let mut profiles = vec![
+            ConnectionProfile::new_ssh("web-1", "alice@web1", None),
+            ConnectionProfile::new_ws("ws-1", "wss://ws1:9090", "admin", true),
+        ];
+
+        // Edit first profile in place while changing target (and therefore id)
+        let edited = ConnectionProfile::new_ssh("web-1-renamed", "alice@web1.internal", Some(2222));
+        upsert_profile(&mut profiles, Some("ssh:alice@web1"), edited);
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].name, "web-1-renamed");
+        assert_eq!(profiles[0].ssh_port, Some(2222));
+        assert_eq!(profiles[1].id, "ws:wss://ws1:9090");
+
+        let prefs = UiPreferences {
+            dark_mode: false,
+            sidebar_open: false,
+            terminal_font_size: 16.0,
+        };
+        let raw = serde_json::to_string(&prefs).unwrap();
+        let decoded: UiPreferences = serde_json::from_str(&raw).unwrap();
+        assert_eq!(decoded, prefs);
     }
 }

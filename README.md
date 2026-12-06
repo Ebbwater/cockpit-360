@@ -9,10 +9,10 @@ Unlike browser tabs or WebKitGTK/Electron wrappers, Cockpit 360 renders natively
 ## Highlights
 
 - **Zero Custom Agent:** Talks directly to distro-packaged `cockpit-bridge` or `cockpit-ws`.
-- **Dual Transport + Tailscale Ready:** Native SSH tunnel (`ssh -T <target> cockpit-bridge`, honoring `~/.ssh/config` and Tailscale SSH; optional pure-Rust `--features russh` fallback) and WebSocket client (`ws://` / `wss://` with `/cockpit/login`, `X-Conversation`, `rustls` self-signed opt-in, and RFC 6455 keepalive).
+- **Dual Transport + Tailscale Ready:** Native SSH tunnel (`ssh -T <target> cockpit-bridge`, honoring `~/.ssh/config` and Tailscale SSH) with built-in pure-Rust `russh` fallback and interactive GUI host-key / password / passphrase / keyboard-interactive prompts, plus WebSocket client (`ws://` / `wss://` with `/cockpit/login`, `X-Conversation`, `rustls` self-signed opt-in, and RFC 6455 keepalive).
 - **Real Cockpit Protocol:** Speaks length-prefixed & WebSocket normalized framing with `flow-control` backpressure, `dbus-json3`, `metrics1`, `stream`, `fsread1`/`fswatch1`/`fsreplace1`, `cockpit.Superuser`, and `http-stream1` (`packages`).
 - **Tailscale Peer Auto-Discovery:** Detects local Linux peers via `tailscale status --json` for one-click SSH or `wss://:9090` setup.
-- **Native Views:** System Overview (`metrics1` live sparkline + host snapshot), `systemd` Unit Manager (instant `ListUnits` + background `ListUnitFiles` merge + live D-Bus signals), Live Journal Logs (`journalctl -f`), Storage, Networking, Interactive PTY Terminal (`vt100` with cached `Galley` rows), Remote File Editor/Watcher, and Legacy Plugin Loopback Proxy (`127.0.0.1` + `/cockpit/socket`).
+- **Native Views:** System Overview (`metrics1` live sparkline + host snapshot), `systemd` Unit Manager (instant `ListUnits` + background `ListUnitFiles` merge + live D-Bus signals), Live Journal Logs (`journalctl -f`), Storage (filesystems mount/remount/unmount, SMART health, LVM/MD RAID visibility), Networking (NetworkManager IPv4/DNS editing, `ufw`/`firewalld` rule management, per-NIC throughput charts), Multi-Tab Interactive PTY Terminal + Resizable Bottom Drawer (`` Ctrl+` ``), Remote Files Explorer (create, rename, chmod, delete, upload/download, atomic `fsreplace1` save), and Legacy Plugin Loopback Proxy + optional `wry` WebView host (`--features webview`).
 
 ## Workspace Layout
 
@@ -47,16 +47,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo check -p cockpit-transport --features russh
 ```
 
-## macOS Install (No Gatekeeper Prompt)
+## Install & Packaging (macOS, Windows, Linux)
 
-Because `curl` does not attach `com.apple.quarantine` and [`deploy/mac/package.sh`](deploy/mac/package.sh) ad-hoc signs `Cockpit 360.app` for Apple Silicon, macOS users can install directly via Terminal:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Ebbwater/cockpit-360/main/deploy/mac/install.sh | bash
-```
-
-To build and package the `.app` bundle locally on macOS:
-
-```bash
-bash deploy/mac/package.sh
-```
+- **macOS (Apple Silicon `arm64` & Intel `x86_64`, zero-quarantine):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/Ebbwater/cockpit-360/main/deploy/mac/install.sh | bash
+  ```
+  Or use the Homebrew Cask definition in [`deploy/homebrew/cockpit-360.rb`](deploy/homebrew/cockpit-360.rb).
+  To build and package `Cockpit 360.app` locally with embedded `wry` WebView support:
+  ```bash
+  bash deploy/mac/package.sh
+  ```
+- **Windows (`x86_64`):** Portable archive (`Cockpit-360-Windows-x86_64.zip`) built with WebView2 support (`--features webview`) and WinGet manifests in [`deploy/winget`](deploy/winget).
+- **Linux (`x86_64` & `arm64`):** Release tarballs (`.tar.gz`), Debian/Ubuntu packages (`.deb` via [`deploy/linux/package-deb.sh`](deploy/linux/package-deb.sh)), and AppImage packages ([`deploy/linux/package-appimage.sh`](deploy/linux/package-appimage.sh)).

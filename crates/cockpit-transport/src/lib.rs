@@ -7,8 +7,14 @@ pub mod ws;
 pub use cockpit_proto::Frame;
 pub use error::TransportError;
 #[cfg(feature = "russh")]
-pub use ssh::native_russh::{RusshConfig, connect_russh};
-pub use ssh::{SshConfig, bridge_io_to_session, connect_local, connect_ssh};
+pub use ssh::native_russh::{
+    HostKeyDecision, HostKeyPrompt, RusshConfig, SshAuthPrompt, connect_russh,
+    connect_russh_interactive,
+};
+pub use ssh::{
+    ParsedSshTarget, SshConfig, bridge_io_to_session, connect_local, connect_ssh,
+    resolve_ssh_target,
+};
 pub use ws::{ConversationChallenge, WsConfig, connect_ws, connect_ws_interactive};
 
 /// Transport-agnostic bidirectional Cockpit frame stream.

@@ -35,6 +35,14 @@ pub struct CliArgs {
     /// Name of an environment variable containing the WebSocket password.
     #[arg(long)]
     pub password_env: Option<String>,
+
+    /// Launch a standalone sandboxed plugin WebView window for the given HTTP(S) URL.
+    #[arg(long)]
+    pub webview_url: Option<String>,
+
+    /// Window title used alongside `--webview-url`.
+    #[arg(long)]
+    pub webview_title: Option<String>,
 }
 
 /// Parsed startup launch directive produced from CLI flags and/or URI schemes.
