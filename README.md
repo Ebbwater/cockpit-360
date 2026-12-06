@@ -52,7 +52,7 @@ cargo check -p cockpit-transport --features russh
 Because `curl` does not attach `com.apple.quarantine` and [`deploy/mac/package.sh`](deploy/mac/package.sh) ad-hoc signs `Cockpit 360.app` for Apple Silicon, macOS users can install directly via Terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cockpit-360/cockpit-360/main/deploy/mac/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Ebbwater/cockpit-360/main/deploy/mac/install.sh | bash
 ```
 
 To build and package the `.app` bundle locally on macOS:

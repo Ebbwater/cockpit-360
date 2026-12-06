@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEFAULT_REPO: &str = "cockpit-360/cockpit-360";
+pub const DEFAULT_REPO: &str = "Ebbwater/cockpit-360";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallTarget {
@@ -725,7 +725,7 @@ mod tests {
     fn parses_github_release_and_matches_platform_assets() {
         let payload = br#"{
             "tag_name": "v0.2.0",
-            "html_url": "https://github.com/cockpit-360/cockpit-360/releases/tag/v0.2.0",
+            "html_url": "https://github.com/Ebbwater/cockpit-360/releases/tag/v0.2.0",
             "body": "Faster metrics + self-updater",
             "assets": [
                 {

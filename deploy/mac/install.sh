@@ -4,11 +4,11 @@
 # com.apple.quarantine, allowing the ad-hoc signed app to launch cleanly.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/cockpit-360/cockpit-360/main/deploy/mac/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Ebbwater/cockpit-360/main/deploy/mac/install.sh | bash
 #
 # Optional environment variables:
 #   COCKPIT360_URL          Direct URL to Cockpit-360-macOS.zip
-#   COCKPIT360_REPO         GitHub repo (default: cockpit-360/cockpit-360)
+#   COCKPIT360_REPO         GitHub repo (default: Ebbwater/cockpit-360)
 #   COCKPIT360_VERSION      Release tag, e.g. v0.1.0 (default: latest)
 #   COCKPIT360_INSTALL_DIR  Target Applications dir (default: /Applications)
 set -euo pipefail
@@ -28,7 +28,7 @@ for tool in curl ditto codesign shasum; do
   command -v "$tool" >/dev/null || { echo "error: missing required tool: $tool" >&2; exit 1; }
 done
 
-REPO="${COCKPIT360_REPO:-cockpit-360/cockpit-360}"
+REPO="${COCKPIT360_REPO:-Ebbwater/cockpit-360}"
 VERSION="${COCKPIT360_VERSION:-latest}"
 ASSET="Cockpit-360-macOS.zip"
 INSTALL_DIR="${COCKPIT360_INSTALL_DIR:-/Applications}"
