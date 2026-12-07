@@ -1,5 +1,5 @@
 cask "cockpit-360" do
-  version "0.2.0"
+  version "0.2.1"
 
   on_arm do
     sha256 :no_check

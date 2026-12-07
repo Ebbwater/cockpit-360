@@ -1,6 +1,6 @@
 # Security Policy
 
-Supported version: `0.2.0` (latest release on `main`).
+Supported version: `0.2.1` (latest release on `main`).
 
 Report security vulnerabilities by email to `hello@ebbwater.net`. Do not open a public GitHub issue for unpatched security bugs.
 
