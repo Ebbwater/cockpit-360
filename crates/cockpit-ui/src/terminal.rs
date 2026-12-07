@@ -420,6 +420,21 @@ impl TerminalEmulator {
             );
         }
 
+        let accessible_summary =
+            accessible_screen_summary(&self.cached_rows_data, cur_row, cur_col, scrollback);
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(
+                egui::Role::Terminal,
+                response.enabled(),
+                "Interactive SSH terminal",
+            );
+            info.current_text_value = Some(accessible_summary.clone());
+            info
+        });
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_live(egui::accesskit::Live::Polite);
+        });
+
         let mut input = Vec::new();
         if *focused {
             ui.memory_mut(|mem| {
@@ -536,6 +551,57 @@ fn collect_event_bytes(ev: &egui::Event, bracketed_paste: bool, out: &mut Vec<u8
         }
         _ => {}
     }
+}
+
+fn accessible_screen_summary(
+    rows_data: &[CachedRow],
+    cur_row: u16,
+    cur_col: u16,
+    scrollback: usize,
+) -> String {
+    const MAX_LINES: usize = 12;
+    const MAX_CHARS: usize = 1500;
+
+    let mut lines: Vec<&str> = rows_data
+        .iter()
+        .map(|r| r.galley.text().trim_end())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() > MAX_LINES {
+        let start = lines.len() - MAX_LINES;
+        lines.drain(..start);
+    }
+
+    let mut out = if lines.is_empty() {
+        "Empty terminal buffer".to_owned()
+    } else {
+        lines.join("\n")
+    };
+    if out.chars().count() > MAX_CHARS {
+        let truncated: String = out
+            .chars()
+            .rev()
+            .take(MAX_CHARS)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        out = format!("...{truncated}");
+    }
+    if scrollback > 0 {
+        out.push_str(&format!(
+            "\n(Scrollback +{scrollback} lines, cursor row {}, column {})",
+            cur_row + 1,
+            cur_col + 1
+        ));
+    } else {
+        out.push_str(&format!(
+            "\n(Cursor row {}, column {})",
+            cur_row + 1,
+            cur_col + 1
+        ));
+    }
+    out
 }
 
 fn key_to_ascii_lower(key: Key, shift: bool) -> Option<u8> {
