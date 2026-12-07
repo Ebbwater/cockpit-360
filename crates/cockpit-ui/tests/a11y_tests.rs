@@ -657,8 +657,18 @@ fn a11y_painted_telemetry_and_custom_surfaces_gap_audit() {
         missing_from_tree.iter().take(12).collect::<Vec<_>>()
     );
     assert!(
-        !missing_from_tree.is_empty(),
-        "Expected painted chart/meter strings to remain unexposed in AccessKit (pinned gap); update accessibility audit if fixed"
+        missing_from_tree.is_empty(),
+        "Expected Overview painted telemetry strings to be exposed in AccessKit, missing: {missing_from_tree:?}"
+    );
+    let has_chart_node = nodes
+        .iter()
+        .any(|n| n.accesskit_node().role() == egui::Role::GraphicsObject);
+    let has_meter_node = nodes
+        .iter()
+        .any(|n| n.accesskit_node().role() == egui::Role::Meter);
+    assert!(
+        has_chart_node && has_meter_node,
+        "Expected GraphicsObject and Meter nodes in Overview AccessKit tree"
     );
 
     // Systemd splitter exposes an accessible name, but its Sense::drag()-only role stays Unknown.
@@ -675,7 +685,73 @@ fn a11y_painted_telemetry_and_custom_surfaces_gap_audit() {
         splitter.accesskit_node().role(),
         splitter.accesskit_node().label()
     );
-    assert_eq!(splitter.accesskit_node().role(), egui::Role::Unknown);
+    assert_eq!(splitter.accesskit_node().role(), egui::Role::Splitter);
+    let initial_split_val = splitter
+        .accesskit_node()
+        .numeric_value()
+        .expect("splitter should expose numeric percentage value");
+    let initial_split_x = splitter.rect().min.x;
+
+    // Keyboard navigation: focus splitter and step with ArrowRight / ArrowLeft.
+    harness.get_by_label("Pane resize handle").focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(2);
+    let mut after_right_nodes = Vec::new();
+    collect_all_nodes(harness.root(), &mut after_right_nodes);
+    let splitter_after_right = after_right_nodes
+        .iter()
+        .find(|n| node_name(n).as_deref() == Some("Pane resize handle"))
+        .expect("Systemd view splitter should still exist after ArrowRight");
+    let right_val = splitter_after_right
+        .accesskit_node()
+        .numeric_value()
+        .unwrap_or(initial_split_val);
+    assert!(
+        right_val > initial_split_val || splitter_after_right.rect().min.x > initial_split_x,
+        "ArrowRight on focused splitter should widen left pane (before={initial_split_val}, after={right_val})"
+    );
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run_steps(2);
+
+    // Terminal AccessKit narration (Role::Terminal + Polite live summary) & offline Alert live region.
+    let term_app = build_fixture_app(ViewTab::Terminal);
+    let mut term_harness = build_harness(term_app, AUDIT_SIZE);
+    term_harness.run_steps(3);
+    let mut term_nodes = Vec::new();
+    collect_all_nodes(term_harness.root(), &mut term_nodes);
+    let term_node = term_nodes
+        .iter()
+        .find(|n| n.accesskit_node().role() == egui::Role::Terminal)
+        .expect("Terminal tab should expose a Role::Terminal node");
+    let term_ak = term_node.accesskit_node();
+    assert_eq!(term_ak.live(), egui::accesskit::Live::Polite);
+    assert!(
+        term_ak.value().is_some_and(|v| v.contains("Cursor row")),
+        "Terminal AccessKit value should include visible text / cursor location"
+    );
+
+    let mut offline_app = build_fixture_app(ViewTab::Overview);
+    let mut failed_session = build_rich_session(9, "offline-node", ViewTab::Overview);
+    failed_session.phase = ConnectionPhase::Failed("ssh handshake refused".to_owned());
+    failed_session.status_banner = Some(("Command timed out".to_owned(), true));
+    offline_app.set_fixture_session(failed_session);
+    let mut offline_harness = build_harness(offline_app, AUDIT_SIZE);
+    offline_harness.run_steps(3);
+    let mut offline_nodes = Vec::new();
+    collect_all_nodes(offline_harness.root(), &mut offline_nodes);
+    let has_alert_banner = offline_nodes.iter().any(|n| {
+        let ak = n.accesskit_node();
+        ak.role() == egui::Role::Alert
+            && ak.live() == egui::accesskit::Live::Assertive
+            && node_name(n).as_deref().is_some_and(|s| {
+                s.contains("Command timed out") || s.contains("ssh handshake refused")
+            })
+    });
+    assert!(
+        has_alert_banner,
+        "Error status banner / failed session message should expose Role::Alert with Live::Assertive"
+    );
 }
 
 #[test]
@@ -711,20 +787,23 @@ fn a11y_keyboard_navigation_shortcuts_and_zoom_census() {
         "Tab traversal must keep focus inside navigable UI controls (saw {seen_focused}/8 focused frames)"
     );
 
-    // Zoom census at 100%, 150%, and 175% (Cockpit 360 app ui_scale ceiling = 1.75) + 200% ctx zoom.
+    // Zoom census at 100%, 150%, 175%, and 200% (matching Cockpit 360 app ui_scale 2.00 ceiling).
     for zoom in [1.0_f32, 1.5, 1.75, 2.0] {
         let mut z_app = build_fixture_app(ViewTab::Overview);
-        if zoom <= 1.75 {
-            z_app.set_fixture_settings(false, SettingsTab::Themes);
-        }
+        z_app.set_fixture_settings(false, SettingsTab::Themes);
         let mut zh = build_harness(z_app, AUDIT_SIZE);
         zh.ctx.set_zoom_factor(zoom);
-        zh.run_steps(2);
+        zh.run_steps(4);
         let (vis, clipped, overlaps) = text_census_and_overlaps(&zh.output().shapes);
         eprintln!(
             "AUDIT[zoom={zoom:.2}]: effective_zoom={:.2}, visible_runs={vis}, clipped_runs={clipped}, overlaps={}",
             zh.ctx.zoom_factor(),
             overlaps.len()
+        );
+        assert!(
+            (zh.ctx.zoom_factor() - zoom).abs() < 0.01,
+            "Zoom {zoom:.2} should stay un-clamped by CockpitApp::update (got {})",
+            zh.ctx.zoom_factor()
         );
         assert!(
             overlaps.is_empty(),
@@ -778,33 +857,40 @@ fn a11y_wcag_contrast_audit_across_themes() {
         );
     }
 
-    // Spot-check status tone contrast helper across both baseline palettes.
-    for theme in [ThemeId::CockpitDark, ThemeId::CockpitLight] {
+    // Verify all 19 themes maintain >= 4.5:1 across text_primary, text_secondary, text_muted,
+    // accent buttons, and all 6 StatusTone chips.
+    for theme in ThemeId::ALL {
         let p = CockpitPalette::for_theme(theme, 1.0);
+        for (name, fg, bg) in [
+            ("text_primary / card_bg", p.text_primary, p.card_bg),
+            ("text_secondary / card_bg", p.text_secondary, p.card_bg),
+            ("text_muted / card_bg", p.text_muted, p.card_bg),
+            ("text_muted / well_bg", p.text_muted, p.well_bg),
+            ("accent_fg / accent", p.accent_fg, p.accent),
+        ] {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "Theme {theme:?} {name} ratio {ratio:.2}:1 below WCAG AA 4.5:1"
+            );
+        }
         for tone in [
             StatusTone::Success,
             StatusTone::Warning,
             StatusTone::Danger,
             StatusTone::Info,
+            StatusTone::Neutral,
             StatusTone::Accent,
         ] {
             let (fg, bg) = p.tone_colors(tone);
             let r = contrast_ratio(fg, bg);
-            eprintln!("AUDIT[tone:{theme:?}:{tone:?}]: {r:.2}:1");
+            if matches!(theme, ThemeId::CockpitDark | ThemeId::CockpitLight) {
+                eprintln!("AUDIT[tone:{theme:?}:{tone:?}]: {r:.2}:1");
+            }
             assert!(
-                r >= 3.0,
-                "{theme:?} tone {tone:?} pill contrast dropped below 3:1: {r:.2}:1"
+                r >= 4.5,
+                "{theme:?} tone {tone:?} pill contrast dropped below WCAG AA 4.5:1: {r:.2}:1"
             );
         }
-    }
-
-    // Verify all 19 themes maintain >= 4.5:1 on primary text over cards.
-    for theme in ThemeId::ALL {
-        let p = CockpitPalette::for_theme(theme, 1.0);
-        let ratio = contrast_ratio(p.text_primary, p.card_bg);
-        assert!(
-            ratio >= 4.5,
-            "Theme {theme:?} text_primary on card_bg ratio {ratio:.2}:1 below 4.5:1"
-        );
     }
 }
