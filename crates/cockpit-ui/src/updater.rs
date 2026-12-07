@@ -295,6 +295,7 @@ pub fn parse_github_release(
             if let Some(d) = &a.digest
                 && let Some(hex) = d.strip_prefix("sha256:")
                 && hex.len() == 64
+                && hex.chars().all(|c| c.is_ascii_hexdigit())
             {
                 expected_sha256 = Some(hex.to_ascii_lowercase());
             }
@@ -349,6 +350,35 @@ pub fn parse_sha256_file(text: &str, expected_filename: &str) -> Option<String> 
         }
     }
     None
+}
+
+#[cfg(not(feature = "store"))]
+pub fn resolve_release_sha256(
+    info: &ReleaseInfo,
+    sidecar_text: Option<&str>,
+) -> Result<String, String> {
+    let release_hash = info
+        .expected_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase);
+    let sidecar_hash = match (sidecar_text, info.asset_name.as_deref()) {
+        (Some(text), Some(asset_name)) => parse_sha256_file(text, asset_name),
+        _ => None,
+    };
+    if let Some(hex) = release_hash {
+        if let Some(sidecar) = sidecar_hash
+            && sidecar != hex
+        {
+            return Err("Release SHA-256 digest and .sha256 sidecar disagree".to_owned());
+        }
+        return Ok(hex);
+    }
+    if let Some(hex) = sidecar_hash {
+        return Ok(hex);
+    }
+    Err("Release has no verifiable SHA-256 digest".to_owned())
 }
 
 #[cfg(not(feature = "store"))]
@@ -516,8 +546,8 @@ pub async fn download_and_install_update(info: &ReleaseInfo) -> Result<InstallTa
         return Err(format!("Failed to download release archive: {err}"));
     }
 
-    // Verify SHA-256 via .sha256 sidecar asset or GitHub release asset digest if available.
-    let mut expected_hash = info.expected_sha256.clone();
+    // Require a verifiable SHA-256 via release asset digest or .sha256 sidecar before extraction.
+    let mut sidecar_text: Option<String> = None;
     if let Some(sha_url) = &info.sha256_url {
         let mut sha_cmd = Command::new(&curl);
         configure_hidden_command(&mut sha_cmd);
@@ -525,15 +555,11 @@ pub async fn download_and_install_update(info: &ReleaseInfo) -> Result<InstallTa
         if let Ok(sha_out) = sha_cmd.output().await
             && sha_out.status.success()
         {
-            let text = String::from_utf8_lossy(&sha_out.stdout);
-            if let Some(parsed) = parse_sha256_file(&text, asset_name) {
-                expected_hash = Some(parsed);
-            }
+            sidecar_text = Some(String::from_utf8_lossy(&sha_out.stdout).into_owned());
         }
     }
-    if let Some(hex) = expected_hash {
-        verify_sha256_file(&archive_path, &hex)?;
-    }
+    let hex = resolve_release_sha256(info, sidecar_text.as_deref())?;
+    verify_sha256_file(&archive_path, &hex)?;
 
     let extract_dir = work.path().join("extract");
     fs::create_dir_all(&extract_dir)
@@ -889,6 +915,41 @@ mod tests {
             win_standalone,
             InstallTarget::StandaloneBinary { .. }
         ));
+    }
+
+    fn test_release_info(digest: Option<&str>, asset: Option<&str>) -> ReleaseInfo {
+        ReleaseInfo {
+            version: "0.2.0".into(),
+            tag_name: "v0.2.0".into(),
+            html_url: String::new(),
+            notes: String::new(),
+            asset_name: asset.map(str::to_owned),
+            asset_url: None,
+            sha256_url: None,
+            expected_sha256: digest.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn missing_digest_and_unparsable_sidecar_refuse_install() {
+        let info = test_release_info(None, Some("Cockpit-360-Linux-x86_64.tar.gz"));
+        let first = resolve_release_sha256(&info, None).unwrap_err();
+        assert!(first.contains("no verifiable SHA-256"), "{first}");
+        let second = resolve_release_sha256(&info, Some("not a checksum\n")).unwrap_err();
+        assert!(second.contains("no verifiable SHA-256"), "{second}");
+    }
+
+    #[test]
+    fn digest_from_release_or_sidecar_is_returned() {
+        let hash = "a".repeat(64);
+        let from_release = test_release_info(Some(&hash), None);
+        assert_eq!(resolve_release_sha256(&from_release, None).unwrap(), hash);
+        let from_sidecar = test_release_info(None, Some("Cockpit-360-Linux-x86_64.tar.gz"));
+        let text = format!("{hash}  Cockpit-360-Linux-x86_64.tar.gz\n");
+        assert_eq!(
+            resolve_release_sha256(&from_sidecar, Some(&text)).unwrap(),
+            hash
+        );
     }
 }
 
