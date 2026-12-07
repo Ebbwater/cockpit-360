@@ -190,11 +190,7 @@ pub(crate) fn parse_tailscale_status(val: &Value, out: &mut TailscalePluginState
                             .collect()
                     })
                     .unwrap_or_default(),
-                os: p
-                    .get("OS")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
+                os: p.get("OS").and_then(Value::as_str).unwrap_or("").to_owned(),
                 online: p.get("Online").and_then(Value::as_bool).unwrap_or(false),
                 exit_node: p.get("ExitNode").and_then(Value::as_bool).unwrap_or(false),
                 exit_node_option: p

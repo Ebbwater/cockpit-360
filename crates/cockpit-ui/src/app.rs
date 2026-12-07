@@ -22,9 +22,7 @@ use crate::theme::{
     CockpitPalette, StatusTone, ThemeId, apply_theme, clamp_text_scale, clamp_ui_scale,
 };
 #[cfg(not(feature = "store"))]
-use crate::updater::{
-    AppUpdateStatus, cleanup_stale_old_binary, relaunch_current_app,
-};
+use crate::updater::{AppUpdateStatus, cleanup_stale_old_binary, relaunch_current_app};
 use crate::updater::{CURRENT_VERSION, InstallTarget, detect_install_target};
 use crate::views;
 use crate::widgets::{
@@ -231,9 +229,7 @@ impl CockpitApp {
             && std::env::var_os("COCKPIT360_NO_UPDATE_CHECK").is_none()
         {
             app.app_update_status = AppUpdateStatus::Checking;
-            let _ = app
-                .cmd_tx
-                .send(UiCommand::CheckAppUpdate { manual: false });
+            let _ = app.cmd_tx.send(UiCommand::CheckAppUpdate { manual: false });
         }
 
         if let Some(target) = launch {
@@ -390,9 +386,7 @@ impl CockpitApp {
             AppUpdateStatus::Idle | AppUpdateStatus::Error(_)
         ) {
             self.app_update_status = AppUpdateStatus::Checking;
-            let _ = self
-                .cmd_tx
-                .send(UiCommand::CheckAppUpdate { manual: true });
+            let _ = self.cmd_tx.send(UiCommand::CheckAppUpdate { manual: true });
         }
     }
 
@@ -575,7 +569,9 @@ impl CockpitApp {
                             ViewTab::Terminal => auto_open_term = true,
                             ViewTab::Storage | ViewTab::Network => auto_refresh_storage = true,
                             ViewTab::Accounts => auto_accounts = true,
-                            ViewTab::Files => auto_files = Some((s.dir_path.clone(), s.file_path_input.clone())),
+                            ViewTab::Files => {
+                                auto_files = Some((s.dir_path.clone(), s.file_path_input.clone()))
+                            }
                             _ => {}
                         }
                     }
@@ -619,8 +615,14 @@ impl CockpitApp {
                         let _ = self.cmd_tx.send(UiCommand::RefreshAccounts { session_id });
                     }
                     if let Some((dir, file)) = auto_files {
-                        let _ = self.cmd_tx.send(UiCommand::ListDir { session_id, path: dir });
-                        let _ = self.cmd_tx.send(UiCommand::ReadFile { session_id, path: file });
+                        let _ = self.cmd_tx.send(UiCommand::ListDir {
+                            session_id,
+                            path: dir,
+                        });
+                        let _ = self.cmd_tx.send(UiCommand::ReadFile {
+                            session_id,
+                            path: file,
+                        });
                     }
                 }
                 UiEvent::ConnectionError { session_id, error } => {
@@ -932,7 +934,8 @@ impl CockpitApp {
                         if finished {
                             s.updates.installing = false;
                             if is_error {
-                                s.status_banner = Some(("Package upgrade encountered errors".into(), true));
+                                s.status_banner =
+                                    Some(("Package upgrade encountered errors".into(), true));
                             }
                         }
                     }
@@ -1035,8 +1038,9 @@ impl CockpitApp {
                             tab.terminal
                                 .process_bytes(format!("\r\n[session closed: {m}]\r\n").as_bytes());
                         } else if let Some(code) = exit_status {
-                            tab.terminal
-                                .process_bytes(format!("\r\n[process exited: {code}]\r\n").as_bytes());
+                            tab.terminal.process_bytes(
+                                format!("\r\n[process exited: {code}]\r\n").as_bytes(),
+                            );
                         }
                     }
                 }
@@ -1194,7 +1198,9 @@ impl CockpitApp {
                 self.last_overview_poll = Instant::now();
                 match s.active_tab {
                     ViewTab::Overview => {
-                        let _ = self.cmd_tx.send(UiCommand::RefreshOverview { session_id: id });
+                        let _ = self
+                            .cmd_tx
+                            .send(UiCommand::RefreshOverview { session_id: id });
                     }
                     ViewTab::Storage | ViewTab::Network => {
                         let _ = self
@@ -1211,7 +1217,9 @@ impl CockpitApp {
                         && s.selected_plugin.as_deref() == Some("processes")
                         && !s.processes_paused)
                 {
-                    let _ = self.cmd_tx.send(UiCommand::RefreshProcesses { session_id: id });
+                    let _ = self
+                        .cmd_tx
+                        .send(UiCommand::RefreshProcesses { session_id: id });
                 }
             }
         }
@@ -1423,19 +1431,15 @@ impl CockpitApp {
                             if elevated {
                                 if ui
                                     .button(
-                                        RichText::new(format!(
-                                            "Admin ({})",
-                                            s.superuser.current
-                                        ))
-                                        .color(self.palette.warning)
-                                        .strong(),
+                                        RichText::new(format!("Admin ({})", s.superuser.current))
+                                            .color(self.palette.warning)
+                                            .strong(),
                                     )
                                     .on_hover_text("Click to drop administrative privileges")
                                     .clicked()
                                 {
-                                    let _ = self
-                                        .cmd_tx
-                                        .send(UiCommand::ElevateStop { session_id: id });
+                                    let _ =
+                                        self.cmd_tx.send(UiCommand::ElevateStop { session_id: id });
                                 }
                             } else if !s.superuser.bridges.is_empty()
                                 && ui
@@ -2185,11 +2189,9 @@ impl CockpitApp {
                 "Are you sure you want to power off the remote host?".to_owned(),
                 "Shut Down Host",
             ),
-            ConfirmAction::UnmountFilesystem { mountpoint } => (
-                "Confirm Unmount",
-                mountpoint.clone(),
-                "Unmount Filesystem",
-            ),
+            ConfirmAction::UnmountFilesystem { mountpoint } => {
+                ("Confirm Unmount", mountpoint.clone(), "Unmount Filesystem")
+            }
             ConfirmAction::KillProcess { pid: _, cmd, sig } => (
                 "Confirm Signal Process",
                 if cmd.is_empty() {
@@ -2202,16 +2204,12 @@ impl CockpitApp {
                     _ => "Send SIGTERM",
                 },
             ),
-            ConfirmAction::DeleteUser { username } => (
-                "Confirm Delete User",
-                username.clone(),
-                "Delete Account",
-            ),
-            ConfirmAction::DeletePath { path, .. } => (
-                "Confirm Delete Path",
-                path.clone(),
-                "Delete Permanently",
-            ),
+            ConfirmAction::DeleteUser { username } => {
+                ("Confirm Delete User", username.clone(), "Delete Account")
+            }
+            ConfirmAction::DeletePath { path, .. } => {
+                ("Confirm Delete Path", path.clone(), "Delete Permanently")
+            }
             ConfirmAction::DeleteFirewallRule {
                 backend, rule_id, ..
             } => {
@@ -2643,205 +2641,209 @@ impl CockpitApp {
                 .size_range(148.0..=max_sidebar_w)
                 .default_size(default_sidebar_w)
                 .show(ui, |ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                let Some(s) = self.sessions.iter().find(|s| s.id == session_id) else {
-                    return;
-                };
-                // Host card at top of sidebar
-                Frame::new()
-                    .fill(self.palette.card_bg)
-                    .stroke(Stroke::new(1.0, self.palette.border))
-                    .corner_radius(6.0)
-                    .inner_margin(Margin::same(8))
-                    .show(ui, |ui| {
-                        let card_w = ui.available_width().max(1.0);
-                        ui.set_min_width(card_w);
-                        ui.set_max_width(card_w);
-                        let host_name = s.display_name();
-                        let endpoint = s.profile.display_endpoint();
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(host_name)
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    let Some(s) = self.sessions.iter().find(|s| s.id == session_id) else {
+                        return;
+                    };
+                    // Host card at top of sidebar
+                    Frame::new()
+                        .fill(self.palette.card_bg)
+                        .stroke(Stroke::new(1.0, self.palette.border))
+                        .corner_radius(6.0)
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            let card_w = ui.available_width().max(1.0);
+                            ui.set_min_width(card_w);
+                            ui.set_max_width(card_w);
+                            let host_name = s.display_name();
+                            let endpoint = s.profile.display_endpoint();
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(host_name)
+                                        .strong()
+                                        .color(self.palette.text_primary),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            )
+                            .on_hover_text(host_name);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&endpoint)
+                                        .small()
+                                        .color(self.palette.text_muted),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            )
+                            .on_hover_text(&endpoint);
+                        });
+
+                    ui.add_space(10.0);
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("sidebar_nav_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let nav_inner_w = ui.available_width();
+                            let compact_nav = nav_inner_w < 160.0;
+
+                            ui.small(
+                                RichText::new("SYSTEM")
                                     .strong()
-                                    .color(self.palette.text_primary),
-                            )
-                            .truncate()
-                            .selectable(false),
-                        )
-                        .on_hover_text(host_name);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&endpoint)
-                                    .small()
                                     .color(self.palette.text_muted),
-                            )
-                            .truncate()
-                            .selectable(false),
-                        )
-                        .on_hover_text(&endpoint);
-                    });
+                            );
+                            ui.add_space(4.0);
 
-                ui.add_space(10.0);
-
-                egui::ScrollArea::vertical()
-                    .id_salt("sidebar_nav_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let nav_inner_w = ui.available_width();
-                        let compact_nav = nav_inner_w < 160.0;
-
-                        ui.small(
-                            RichText::new("SYSTEM")
-                                .strong()
-                                .color(self.palette.text_muted),
-                        );
-                        ui.add_space(4.0);
-
-                        let failed_count = s.failed_unit_count();
-                        for tab in ViewTab::SYSTEM_TABS {
-                            let (text, tooltip, badge) = match tab {
-                                ViewTab::Systemd => {
-                                    let full = if s.units.is_empty() {
-                                        tab.title().to_owned()
-                                    } else {
-                                        format!("{} ({})", tab.title(), s.units.len())
-                                    };
-                                    let shown = if compact_nav {
-                                        tab.title().to_owned()
-                                    } else {
-                                        full.clone()
-                                    };
-                                    let b = (failed_count > 0)
-                                        .then_some((failed_count, StatusTone::Danger));
-                                    (shown, full, b)
+                            let failed_count = s.failed_unit_count();
+                            for tab in ViewTab::SYSTEM_TABS {
+                                let (text, tooltip, badge) = match tab {
+                                    ViewTab::Systemd => {
+                                        let full = if s.units.is_empty() {
+                                            tab.title().to_owned()
+                                        } else {
+                                            format!("{} ({})", tab.title(), s.units.len())
+                                        };
+                                        let shown = if compact_nav {
+                                            tab.title().to_owned()
+                                        } else {
+                                            full.clone()
+                                        };
+                                        let b = (failed_count > 0)
+                                            .then_some((failed_count, StatusTone::Danger));
+                                        (shown, full, b)
+                                    }
+                                    ViewTab::Logs => {
+                                        let full = if s.journal_entries.is_empty() {
+                                            tab.title().to_owned()
+                                        } else {
+                                            format!("{} ({})", tab.title(), s.journal_entries.len())
+                                        };
+                                        let shown = if compact_nav {
+                                            "Logs".to_owned()
+                                        } else {
+                                            tab.title().to_owned()
+                                        };
+                                        let b = (!s.journal_entries.is_empty()).then_some((
+                                            s.journal_entries.len(),
+                                            StatusTone::Neutral,
+                                        ));
+                                        (shown, full, b)
+                                    }
+                                    ViewTab::Updates => {
+                                        let full = if s.updates.updates.is_empty() {
+                                            tab.title().to_owned()
+                                        } else {
+                                            format!("{} ({})", tab.title(), s.updates.updates.len())
+                                        };
+                                        let b = (!s.updates.updates.is_empty()).then_some((
+                                            s.updates.updates.len(),
+                                            StatusTone::Warning,
+                                        ));
+                                        (tab.title().to_owned(), full, b)
+                                    }
+                                    _ => (tab.title().to_owned(), tab.title().to_owned(), None),
+                                };
+                                let active = s.active_tab == tab;
+                                if nav_rail_item(
+                                    ui,
+                                    &self.palette,
+                                    active,
+                                    tab.icon(),
+                                    tab.title(),
+                                    &text,
+                                    &tooltip,
+                                    badge,
+                                    compact_nav,
+                                )
+                                .clicked()
+                                {
+                                    switched_tab = Some(tab);
                                 }
-                                ViewTab::Logs => {
-                                    let full = if s.journal_entries.is_empty() {
-                                        tab.title().to_owned()
-                                    } else {
-                                        format!("{} ({})", tab.title(), s.journal_entries.len())
-                                    };
-                                    let shown = if compact_nav {
-                                        "Logs".to_owned()
-                                    } else {
-                                        tab.title().to_owned()
-                                    };
-                                    let b = (!s.journal_entries.is_empty())
-                                        .then_some((s.journal_entries.len(), StatusTone::Neutral));
-                                    (shown, full, b)
+                            }
+
+                            ui.add_space(10.0);
+                            ui.small(
+                                RichText::new("TOOLS")
+                                    .strong()
+                                    .color(self.palette.text_muted),
+                            );
+                            ui.add_space(4.0);
+
+                            for tab in ViewTab::TOOL_TABS {
+                                let active = s.active_tab == tab;
+                                if nav_rail_item(
+                                    ui,
+                                    &self.palette,
+                                    active,
+                                    tab.icon(),
+                                    tab.title(),
+                                    tab.title(),
+                                    tab.title(),
+                                    None,
+                                    compact_nav,
+                                )
+                                .clicked()
+                                {
+                                    switched_tab = Some(tab);
                                 }
-                                ViewTab::Updates => {
-                                    let full = if s.updates.updates.is_empty() {
-                                        tab.title().to_owned()
-                                    } else {
-                                        format!("{} ({})", tab.title(), s.updates.updates.len())
-                                    };
-                                    let b = (!s.updates.updates.is_empty())
-                                        .then_some((s.updates.updates.len(), StatusTone::Warning));
-                                    (tab.title().to_owned(), full, b)
-                                }
-                                _ => (tab.title().to_owned(), tab.title().to_owned(), None),
+                            }
+
+                            ui.add_space(10.0);
+                            ui.small(
+                                RichText::new("PLUGINS")
+                                    .strong()
+                                    .color(self.palette.text_muted),
+                            );
+                            ui.add_space(4.0);
+
+                            let custom_count = s
+                                .plugins
+                                .iter()
+                                .filter(|p| p.kind != PluginKind::CoreBuiltIn)
+                                .count();
+                            let plugins_tip = if custom_count > 0 {
+                                format!("Plugins ({custom_count} custom)")
+                            } else {
+                                "Plugins".to_owned()
                             };
-                            let active = s.active_tab == tab;
                             if nav_rail_item(
                                 ui,
                                 &self.palette,
-                                active,
-                                tab.icon(),
-                                tab.title(),
-                                &text,
-                                &tooltip,
-                                badge,
+                                s.active_tab == ViewTab::Plugins,
+                                ViewTab::Plugins.icon(),
+                                "Plugins",
+                                "Plugins",
+                                &plugins_tip,
+                                (custom_count > 0).then_some((custom_count, StatusTone::Accent)),
                                 compact_nav,
                             )
                             .clicked()
                             {
-                                switched_tab = Some(tab);
+                                switched_tab = Some(ViewTab::Plugins);
                             }
-                        }
 
-                        ui.add_space(10.0);
-                        ui.small(
-                            RichText::new("TOOLS")
-                                .strong()
-                                .color(self.palette.text_muted),
-                        );
-                        ui.add_space(4.0);
-
-                        for tab in ViewTab::TOOL_TABS {
-                            let active = s.active_tab == tab;
-                            if nav_rail_item(
-                                ui,
-                                &self.palette,
-                                active,
-                                tab.icon(),
-                                tab.title(),
-                                tab.title(),
-                                tab.title(),
-                                None,
-                                compact_nav,
-                            )
-                            .clicked()
+                            // Quick links to custom plugins discovered on the host
+                            for p in s
+                                .plugins
+                                .iter()
+                                .filter(|p| p.kind != PluginKind::CoreBuiltIn)
                             {
-                                switched_tab = Some(tab);
+                                let selected_here = s.active_tab == ViewTab::Plugins
+                                    && s.selected_plugin.as_deref() == Some(p.id.as_str());
+                                if nav_rail_plugin_link(
+                                    ui,
+                                    &self.palette,
+                                    selected_here,
+                                    &p.id,
+                                    &p.label,
+                                )
+                                .clicked()
+                                {
+                                    jump_plugin = Some(p.id.clone());
+                                }
                             }
-                        }
-
-                        ui.add_space(10.0);
-                        ui.small(
-                            RichText::new("PLUGINS")
-                                .strong()
-                                .color(self.palette.text_muted),
-                        );
-                        ui.add_space(4.0);
-
-                        let custom_count = s
-                            .plugins
-                            .iter()
-                            .filter(|p| p.kind != PluginKind::CoreBuiltIn)
-                            .count();
-                        let plugins_tip = if custom_count > 0 {
-                            format!("Plugins ({custom_count} custom)")
-                        } else {
-                            "Plugins".to_owned()
-                        };
-                        if nav_rail_item(
-                            ui,
-                            &self.palette,
-                            s.active_tab == ViewTab::Plugins,
-                            ViewTab::Plugins.icon(),
-                            "Plugins",
-                            "Plugins",
-                            &plugins_tip,
-                            (custom_count > 0).then_some((custom_count, StatusTone::Accent)),
-                            compact_nav,
-                        )
-                        .clicked()
-                        {
-                            switched_tab = Some(ViewTab::Plugins);
-                        }
-
-                        // Quick links to custom plugins discovered on the host
-                        for p in s
-                            .plugins
-                            .iter()
-                            .filter(|p| p.kind != PluginKind::CoreBuiltIn)
-                        {
-                            let selected_here = s.active_tab == ViewTab::Plugins
-                                && s.selected_plugin.as_deref() == Some(p.id.as_str());
-                            if nav_rail_plugin_link(
-                                ui,
-                                &self.palette,
-                                selected_here,
-                                &p.id,
-                                &p.label,
-                            )
-                            .clicked()
-                            {
-                                jump_plugin = Some(p.id.clone());
-                            }
-                        }
-                    });
+                        });
                 });
         }
 
@@ -3002,12 +3004,8 @@ impl CockpitApp {
                 let prev_term_font = session.terminal_font_size;
                 match session.active_tab {
                     ViewTab::Overview => {
-                        let nav = views::render_overview(
-                            ui,
-                            &self.palette,
-                            session,
-                            &mut pending_cmds,
-                        );
+                        let nav =
+                            views::render_overview(ui, &self.palette, session, &mut pending_cmds);
                         if nav.jump_tab.is_some() {
                             switch_to_tab = nav.jump_tab;
                         }
@@ -3016,31 +3014,19 @@ impl CockpitApp {
                         views::render_metrics(ui, &self.palette, session, &mut pending_cmds);
                     }
                     ViewTab::Systemd => {
-                        let nav = views::render_systemd(
-                            ui,
-                            &self.palette,
-                            session,
-                            &mut pending_cmds,
-                        );
+                        let nav =
+                            views::render_systemd(ui, &self.palette, session, &mut pending_cmds);
                         switch_to_logs_unit = nav.jump_logs_unit;
                         open_file_path = nav.open_file_path;
                     }
                     ViewTab::Logs => {
-                        let nav = views::render_journal(
-                            ui,
-                            &self.palette,
-                            session,
-                            &mut pending_cmds,
-                        );
+                        let nav =
+                            views::render_journal(ui, &self.palette, session, &mut pending_cmds);
                         switch_to_unit = nav.jump_unit;
                     }
                     ViewTab::Storage => {
-                        let nav = views::render_storage(
-                            ui,
-                            &self.palette,
-                            session,
-                            &mut pending_cmds,
-                        );
+                        let nav =
+                            views::render_storage(ui, &self.palette, session, &mut pending_cmds);
                         open_dir_path = nav.open_dir;
                     }
                     ViewTab::Network => {
@@ -3128,9 +3114,10 @@ impl CockpitApp {
                 s.dir_loading = true;
             }
             self.switch_tab(session_id, ViewTab::Files);
-            let _ = self
-                .cmd_tx
-                .send(UiCommand::ListDir { session_id, path: dir });
+            let _ = self.cmd_tx.send(UiCommand::ListDir {
+                session_id,
+                path: dir,
+            });
         }
     }
 
@@ -3379,9 +3366,7 @@ impl CockpitApp {
                 )
             {
                 self.app_update_status = AppUpdateStatus::Checking;
-                let _ = self
-                    .cmd_tx
-                    .send(UiCommand::CheckAppUpdate { manual: true });
+                let _ = self.cmd_tx.send(UiCommand::CheckAppUpdate { manual: true });
             }
             if let Some(rel) = actions.install_update {
                 self.app_update_status = AppUpdateStatus::Downloading {
@@ -3461,7 +3446,9 @@ fn nav_rail_item(
                 }
                 draw_nav_icon(ui, icon, icon_color);
                 let avail_text_w = ui.available_width().max(1.0);
-                let rt = RichText::new(label).size(palette.pt(13.0)).color(text_color);
+                let rt = RichText::new(label)
+                    .size(palette.pt(13.0))
+                    .color(text_color);
                 let rt = if active { rt.strong() } else { rt };
                 let galley = egui::WidgetText::from(rt).into_galley(
                     ui,
@@ -3493,13 +3480,9 @@ fn nav_rail_item(
                     .shrink_left()
                     .truncate()
                     .spacing(4.0)
-                    .show(
-                        ui,
-                        render_left,
-                        |ui| {
-                            badge_chip(ui, palette, &badge_txt, tone);
-                        },
-                    );
+                    .show(ui, render_left, |ui| {
+                        badge_chip(ui, palette, &badge_txt, tone);
+                    });
             } else {
                 ui.allocate_ui_with_layout(
                     Vec2::new(inner_w, 18.0),
@@ -3511,9 +3494,7 @@ fn nav_rail_item(
 
     let rect = frame_resp.response.rect;
     let resp = ui.interact(rect, row_id, egui::Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
-    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let hovered = resp.hovered();
     ui.ctx().data_mut(|d| d.insert_temp(row_id, hovered));
     if hovered {
@@ -3566,7 +3547,9 @@ fn nav_rail_plugin_link(
                 |ui| {
                     ui.add_space(10.0);
                     let avail_text_w = ui.available_width().max(1.0);
-                    let rt = RichText::new(label).size(palette.pt(12.5)).color(text_color);
+                    let rt = RichText::new(label)
+                        .size(palette.pt(12.5))
+                        .color(text_color);
                     let galley = egui::WidgetText::from(rt).into_galley(
                         ui,
                         Some(egui::TextWrapMode::Truncate),
@@ -3591,9 +3574,7 @@ fn nav_rail_plugin_link(
 
     let rect = frame_resp.response.rect;
     let resp = ui.interact(rect, row_id, egui::Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
-    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let hovered = resp.hovered();
     ui.ctx().data_mut(|d| d.insert_temp(row_id, hovered));
     if hovered {

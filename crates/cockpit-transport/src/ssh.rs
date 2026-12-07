@@ -128,9 +128,8 @@ fn resolve_ssh_binary(configured: &str) -> String {
 
 #[cfg(windows)]
 fn binary_in_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
 }
 
 fn spawn_stdio_bridge(
@@ -152,9 +151,10 @@ fn spawn_stdio_bridge(
         source,
     })?;
 
-    let stdin = child.stdin.take().ok_or_else(|| {
-        TransportError::Io(std::io::Error::other("child stdin pipe unavailable"))
-    })?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| TransportError::Io(std::io::Error::other("child stdin pipe unavailable")))?;
     let stdout = child.stdout.take().ok_or_else(|| {
         TransportError::Io(std::io::Error::other("child stdout pipe unavailable"))
     })?;
@@ -489,7 +489,9 @@ pub mod native_russh {
     }
 
     type HostKeyCallback = Arc<
-        dyn Fn(HostKeyPrompt) -> Pin<Box<dyn Future<Output = HostKeyDecision> + Send>> + Send + Sync,
+        dyn Fn(HostKeyPrompt) -> Pin<Box<dyn Future<Output = HostKeyDecision> + Send>>
+            + Send
+            + Sync,
     >;
 
     struct ClientHandler {
@@ -532,7 +534,8 @@ pub mod native_russh {
             match cb(prompt).await {
                 HostKeyDecision::TrustAndSave => {
                     if changed_line.is_none() {
-                        let _ = russh::keys::known_hosts::learn_known_hosts(&self.host, self.port, &pk);
+                        let _ =
+                            russh::keys::known_hosts::learn_known_hosts(&self.host, self.port, &pk);
                     }
                     Ok(true)
                 }
@@ -597,7 +600,8 @@ pub mod native_russh {
         }
 
         // 3. Default unencrypted keys in ~/.ssh/ (when no explicit key was requested).
-        if !authenticated && config.identity_file.is_none()
+        if !authenticated
+            && config.identity_file.is_none()
             && let Some(home) = dirs::home_dir()
         {
             for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
@@ -615,9 +619,7 @@ pub mod native_russh {
         }
 
         // 4. Initial password if supplied (e.g. from keychain or launch URI).
-        if !authenticated
-            && let Some(pw) = initial_password.as_deref().filter(|s| !s.is_empty())
-        {
+        if !authenticated && let Some(pw) = initial_password.as_deref().filter(|s| !s.is_empty()) {
             authenticated = handle
                 .authenticate_password(&config.username, pw)
                 .await
@@ -646,7 +648,9 @@ pub mod native_russh {
                 })
                 .await
                 else {
-                    return Err(TransportError::AuthFailed("SSH authentication cancelled".into()));
+                    return Err(TransportError::AuthFailed(
+                        "SSH authentication cancelled".into(),
+                    ));
                 };
                 if handle
                     .authenticate_password(&config.username, &pw)
@@ -661,7 +665,9 @@ pub mod native_russh {
         }
 
         if !authenticated {
-            return Err(TransportError::AuthFailed("SSH authentication rejected".into()));
+            return Err(TransportError::AuthFailed(
+                "SSH authentication rejected".into(),
+            ));
         }
 
         let channel = handle
@@ -690,7 +696,12 @@ pub mod native_russh {
         key: russh::keys::PrivateKey,
     ) -> Result<bool, TransportError> {
         let hash_alg = if key.algorithm().is_rsa() {
-            handle.best_supported_rsa_hash().await.ok().flatten().flatten()
+            handle
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten()
         } else {
             None
         };
@@ -758,7 +769,12 @@ pub mod native_russh {
                 let res = match identity {
                     russh::keys::agent::AgentIdentity::PublicKey { key, .. } => {
                         let hash_alg = if key.algorithm().is_rsa() {
-                            handle.best_supported_rsa_hash().await.ok().flatten().flatten()
+                            handle
+                                .best_supported_rsa_hash()
+                                .await
+                                .ok()
+                                .flatten()
+                                .flatten()
                         } else {
                             None
                         };
@@ -768,12 +784,22 @@ pub mod native_russh {
                     }
                     russh::keys::agent::AgentIdentity::Certificate { certificate, .. } => {
                         let hash_alg = if certificate.algorithm().is_rsa() {
-                            handle.best_supported_rsa_hash().await.ok().flatten().flatten()
+                            handle
+                                .best_supported_rsa_hash()
+                                .await
+                                .ok()
+                                .flatten()
+                                .flatten()
                         } else {
                             None
                         };
                         handle
-                            .authenticate_certificate_with(username, certificate, hash_alg, &mut agent)
+                            .authenticate_certificate_with(
+                                username,
+                                certificate,
+                                hash_alg,
+                                &mut agent,
+                            )
                             .await
                     }
                 };
@@ -786,18 +812,20 @@ pub mod native_russh {
     }
 
     #[cfg(windows)]
-    async fn connect_windows_agent()
-    -> Result<russh::keys::agent::client::AgentClient<Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin>>, ()>
-    {
-        if let Ok(client) =
-            russh::keys::agent::client::AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent")
-                .await
+    async fn connect_windows_agent() -> Result<
+        russh::keys::agent::client::AgentClient<
+            Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin>,
+        >,
+        (),
+    > {
+        if let Ok(client) = russh::keys::agent::client::AgentClient::connect_named_pipe(
+            r"\\.\pipe\openssh-ssh-agent",
+        )
+        .await
         {
             return Ok(client.dynamic());
         }
-        if let Ok(client) =
-            russh::keys::agent::client::AgentClient::connect_pageant().await
-        {
+        if let Ok(client) = russh::keys::agent::client::AgentClient::connect_pageant().await {
             return Ok(client.dynamic());
         }
         Err(())

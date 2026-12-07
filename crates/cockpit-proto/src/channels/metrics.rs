@@ -100,10 +100,8 @@ impl MetricsChannel {
                         continue;
                     };
                     if let Some(arr) = val.as_array() {
-                        let rows: Vec<Vec<Value>> = arr
-                            .iter()
-                            .filter_map(|r| r.as_array().cloned())
-                            .collect();
+                        let rows: Vec<Vec<Value>> =
+                            arr.iter().filter_map(|r| r.as_array().cloned()).collect();
                         if !rows.is_empty() {
                             return Some(MetricsEvent::Samples(rows));
                         }

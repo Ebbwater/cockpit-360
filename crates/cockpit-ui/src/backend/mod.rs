@@ -347,7 +347,9 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                         message: "Updated system hostname".into(),
                         is_error: false,
                     });
-                    if let Ok(overview) = collect_overview_snapshot(&rt, &state, session_id, true).await {
+                    if let Ok(overview) =
+                        collect_overview_snapshot(&rt, &state, session_id, true).await
+                    {
                         state.emit(UiEvent::OverviewUpdated {
                             session_id,
                             overview: Box::new(overview),
@@ -389,7 +391,9 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                         message: "Updated system timezone".into(),
                         is_error: false,
                     });
-                    if let Ok(overview) = collect_overview_snapshot(&rt, &state, session_id, true).await {
+                    if let Ok(overview) =
+                        collect_overview_snapshot(&rt, &state, session_id, true).await
+                    {
                         state.emit(UiEvent::OverviewUpdated {
                             session_id,
                             overview: Box::new(overview),
@@ -434,7 +438,9 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                         ),
                         is_error: false,
                     });
-                    if let Ok(overview) = collect_overview_snapshot(&rt, &state, session_id, true).await {
+                    if let Ok(overview) =
+                        collect_overview_snapshot(&rt, &state, session_id, true).await
+                    {
                         state.emit(UiEvent::OverviewUpdated {
                             session_id,
                             overview: Box::new(overview),
@@ -527,7 +533,9 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                         message: format!("{action:?} succeeded for {unit_name}"),
                         is_error: false,
                     });
-                    if let Err(err) = refresh_systemd_progressive(&rt, &state, session_id, true).await {
+                    if let Err(err) =
+                        refresh_systemd_progressive(&rt, &state, session_id, true).await
+                    {
                         debug!(%err, "failed to refresh systemd units after action");
                     }
                     if let Ok(detail) =
@@ -635,7 +643,8 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             {
                 state.emit(UiEvent::ActionResult {
                     session_id,
-                    message: "Mount requires a source device/UUID and an absolute mountpoint path".into(),
+                    message: "Mount requires a source device/UUID and an absolute mountpoint path"
+                        .into(),
                     is_error: true,
                 });
                 return;
@@ -668,7 +677,11 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             let Some(rt) = get_runtime(&state, session_id).await else {
                 return;
             };
-            let mode = if read_only { "remount,ro" } else { "remount,rw" };
+            let mode = if read_only {
+                "remount,ro"
+            } else {
+                "remount,rw"
+            };
             run_privileged_cmd(
                 &state,
                 session_id,
@@ -711,7 +724,14 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                 &state,
                 session_id,
                 &rt,
-                vec!["ip".into(), "link".into(), "set".into(), "dev".into(), ifname.clone(), action.into()],
+                vec![
+                    "ip".into(),
+                    "link".into(),
+                    "set".into(),
+                    "dev".into(),
+                    ifname.clone(),
+                    action.into(),
+                ],
                 &format!("Interface {ifname} set {action}"),
                 &format!("Failed to set {ifname} {action}"),
                 true,
@@ -733,7 +753,9 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             let Some(conn) = nm_connection.filter(|c| !c.trim().is_empty()) else {
                 state.emit(UiEvent::ActionResult {
                     session_id,
-                    message: format!("No active NetworkManager connection profile found for {ifname}"),
+                    message: format!(
+                        "No active NetworkManager connection profile found for {ifname}"
+                    ),
                     is_error: true,
                 });
                 return;
@@ -787,7 +809,12 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                         &state,
                         session_id,
                         &rt,
-                        vec!["nmcli".into(), "connection".into(), "up".into(), conn.clone()],
+                        vec![
+                            "nmcli".into(),
+                            "connection".into(),
+                            "up".into(),
+                            conn.clone(),
+                        ],
                         &format!("Updated IPv4/DNS for {ifname} ({conn})"),
                         "Failed to reactivate NetworkManager connection",
                         true,
@@ -867,7 +894,8 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             if !is_safe_fw_token(trimmed) {
                 state.emit(UiEvent::ActionResult {
                     session_id,
-                    message: "Invalid port or service specification (e.g. 22/tcp, 8080, ssh)".into(),
+                    message: "Invalid port or service specification (e.g. 22/tcp, 8080, ssh)"
+                        .into(),
                     is_error: true,
                 });
                 return;
@@ -895,12 +923,15 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                         } else {
                             state.emit(UiEvent::ActionResult {
                                 session_id,
-                                message: "firewalld deny rule requires port/proto (e.g. 8080/tcp)".into(),
+                                message: "firewalld deny rule requires port/proto (e.g. 8080/tcp)"
+                                    .into(),
                                 is_error: true,
                             });
                             return;
                         }
-                    } else if trimmed.contains('/') || trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                    } else if trimmed.contains('/')
+                        || trimmed.chars().next().is_some_and(|c| c.is_ascii_digit())
+                    {
                         let port_proto = if trimmed.contains('/') {
                             trimmed.to_owned()
                         } else {
@@ -910,7 +941,12 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                     } else {
                         format!("--add-service={trimmed}")
                     };
-                    if exec_privileged_ok(&rt, vec!["firewall-cmd".into(), "--permanent".into(), arg]).await {
+                    if exec_privileged_ok(
+                        &rt,
+                        vec!["firewall-cmd".into(), "--permanent".into(), arg],
+                    )
+                    .await
+                    {
                         run_privileged_cmd(
                             &state,
                             session_id,
@@ -953,7 +989,12 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                         &state,
                         session_id,
                         &rt,
-                        vec!["ufw".into(), "--force".into(), "delete".into(), rule_id.clone()],
+                        vec![
+                            "ufw".into(),
+                            "--force".into(),
+                            "delete".into(),
+                            rule_id.clone(),
+                        ],
                         &format!("Deleted ufw rule #{rule_id}"),
                         "Failed to delete ufw rule",
                         true,
@@ -961,14 +1002,25 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                     .await;
                 }
                 "firewalld" => {
-                    let arg = if let Some(p) = rule_id.strip_prefix("port:").filter(|s| is_safe_fw_token(s)) {
+                    let arg = if let Some(p) = rule_id
+                        .strip_prefix("port:")
+                        .filter(|s| is_safe_fw_token(s))
+                    {
                         format!("--remove-port={p}")
-                    } else if let Some(s) = rule_id.strip_prefix("service:").filter(|s| is_safe_fw_token(s)) {
+                    } else if let Some(s) = rule_id
+                        .strip_prefix("service:")
+                        .filter(|s| is_safe_fw_token(s))
+                    {
                         format!("--remove-service={s}")
                     } else {
                         return;
                     };
-                    if exec_privileged_ok(&rt, vec!["firewall-cmd".into(), "--permanent".into(), arg]).await {
+                    if exec_privileged_ok(
+                        &rt,
+                        vec!["firewall-cmd".into(), "--permanent".into(), arg],
+                    )
+                    .await
+                    {
                         run_privileged_cmd(
                             &state,
                             session_id,
@@ -1335,7 +1387,16 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             let Some(rt) = get_runtime(&state, session_id).await else {
                 return;
             };
-            if exec_fs_op(&state, session_id, &rt, vec!["mkdir".into(), "-p".into(), path.clone()], &format!("Created directory {path}"), "Create folder failed").await {
+            if exec_fs_op(
+                &state,
+                session_id,
+                &rt,
+                vec!["mkdir".into(), "-p".into(), path.clone()],
+                &format!("Created directory {path}"),
+                "Create folder failed",
+            )
+            .await
+            {
                 emit_dir_refresh(&state, session_id, &rt, &dir).await;
             }
         }
@@ -1357,7 +1418,12 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                 &state,
                 session_id,
                 &rt,
-                vec!["mv".into(), "-f".into(), old_trimmed.to_owned(), new_trimmed.to_owned()],
+                vec![
+                    "mv".into(),
+                    "-f".into(),
+                    old_trimmed.to_owned(),
+                    new_trimmed.to_owned(),
+                ],
                 &format!("Renamed {old_trimmed} -> {new_trimmed}"),
                 "Rename failed",
             )
@@ -1440,9 +1506,7 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             };
             let resolved_local = expand_home_path(local_path.trim());
             let read_path = resolved_local.clone();
-            let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&read_path))
-                .await
-            {
+            let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&read_path)).await {
                 Ok(Ok(b)) => b,
                 Ok(Err(err)) => {
                     state.emit(UiEvent::ActionResult {
@@ -1960,7 +2024,10 @@ async fn prompt_ssh_host_key(
     }
 }
 
-async fn connect_cockpit_client(session: CockpitSession, init_host: String) -> Result<CockpitClient, String> {
+async fn connect_cockpit_client(
+    session: CockpitSession,
+    init_host: String,
+) -> Result<CockpitClient, String> {
     CockpitClient::connect(
         session.tx,
         session.rx,
@@ -2044,8 +2111,8 @@ async fn connect_and_init_ssh(
                 let seq = prompt_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let cookie = format!("ssh-auth:{session_id}:{seq}");
                 async move {
-                    let is_password_like = !pr.echo
-                        && pr.prompt.to_ascii_lowercase().contains("password");
+                    let is_password_like =
+                        !pr.echo && pr.prompt.to_ascii_lowercase().contains("password");
                     prompt_authorize_blocking(
                         &st,
                         session_id,
@@ -2070,7 +2137,9 @@ async fn connect_and_init_ssh(
     #[cfg(not(feature = "russh"))]
     {
         let _ = (state, session_id, effective_pw, prompted_pw);
-        Err(openssh_err.unwrap_or_else(|| "SSH connection failed and native russh feature is disabled".to_owned()))
+        Err(openssh_err.unwrap_or_else(|| {
+            "SSH connection failed and native russh feature is disabled".to_owned()
+        }))
     }
 }
 
@@ -2100,8 +2169,8 @@ async fn connect_session(
             .await
         }
         TransportKind::WebSocket => {
-            let mut cfg = WsConfig::new(&profile.ws_url)
-                .accept_invalid_certs(profile.accept_invalid_certs);
+            let mut cfg =
+                WsConfig::new(&profile.ws_url).accept_invalid_certs(profile.accept_invalid_certs);
             if !profile.ws_username.trim().is_empty() {
                 cfg.username = Some(profile.ws_username.trim().to_owned());
                 cfg.password = saved_or_supplied_pw.clone();
@@ -2555,11 +2624,7 @@ async fn fetch_systemd_unit_files(dbus: &DbusChannel) -> Option<HashMap<String, 
             let Some(full_path) = pair.first().and_then(Value::as_str) else {
                 continue;
             };
-            let state_str = pair
-                .get(1)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
+            let state_str = pair.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
             if let Some(name) = full_path.rsplit('/').next()
                 && !name.is_empty()
             {
@@ -2623,10 +2688,7 @@ async fn fetch_unit_detail(
                 Some("s"),
             )
             .await?;
-        res.first()
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned()
+        res.first().and_then(Value::as_str).unwrap_or("").to_owned()
     } else {
         unit_path.to_owned()
     };
@@ -2885,7 +2947,11 @@ async fn start_journal_stream(
         }
     }
 
-    if let Some(unit) = unit_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(unit) = unit_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         args.push("-u".to_owned());
         args.push(unit.to_owned());
     }
@@ -3050,7 +3116,11 @@ pub(crate) fn parse_journal_json_line(line: &[u8]) -> Option<JournalEntry> {
     })
 }
 
-async fn emit_storage_and_net_refresh(state: &Arc<BackendState>, session_id: u64, rt: &SessionRuntime) {
+async fn emit_storage_and_net_refresh(
+    state: &Arc<BackendState>,
+    session_id: u64,
+    rt: &SessionRuntime,
+) {
     let data = collect_storage_and_net(rt).await;
     state.emit(UiEvent::StorageAndNetUpdated {
         session_id,

@@ -218,7 +218,10 @@ mod win_cred {
         if ok != 0 {
             Ok(())
         } else {
-            Err(format!("CredWriteW failed: {}", std::io::Error::last_os_error()))
+            Err(format!(
+                "CredWriteW failed: {}",
+                std::io::Error::last_os_error()
+            ))
         }
     }
 

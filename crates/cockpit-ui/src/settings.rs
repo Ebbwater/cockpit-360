@@ -12,11 +12,11 @@ use crate::updater::{
     AppUpdateStatus, ReleaseInfo, expected_asset_name, mac_curl_install_command, releases_page_url,
 };
 use crate::updater::{CURRENT_VERSION, InstallTarget, configured_repo};
+#[cfg(not(feature = "store"))]
+use crate::widgets::primary_button;
 use crate::widgets::{
     badge_chip, cockpit_card, draw_cockpit360_logo, kv_row, paint_hairline, status_pill,
 };
-#[cfg(not(feature = "store"))]
-use crate::widgets::primary_button;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
@@ -390,21 +390,31 @@ fn render_text_and_scale_tab(
                 badge_chip(
                     ui,
                     p,
-                    &format!("{:.0}% ({:.1}px body)", input.text_scale * 100.0, 13.5 * input.text_scale),
+                    &format!(
+                        "{:.0}% ({:.1}px body)",
+                        input.text_scale * 100.0,
+                        13.5 * input.text_scale
+                    ),
                     StatusTone::Info,
                 );
             });
             ui.add(
                 egui::Label::new(
-                    RichText::new("Adjusts headings, labels, tables, and log text sizes across Cockpit 360.")
-                        .size(p.pt(11.5))
-                        .color(p.text_secondary),
+                    RichText::new(
+                        "Adjusts headings, labels, tables, and log text sizes across Cockpit 360.",
+                    )
+                    .size(p.pt(11.5))
+                    .color(p.text_secondary),
                 )
                 .wrap(),
             );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("A-").on_hover_text("Decrease UI text size").clicked() {
+                if ui
+                    .small_button("A-")
+                    .on_hover_text("Decrease UI text size")
+                    .clicked()
+                {
                     actions.new_text_scale = Some(clamp_text_scale(
                         ((input.text_scale - 0.05) * 20.0).round() / 20.0,
                     ));
@@ -421,13 +431,16 @@ fn render_text_and_scale_tab(
                 if resp.changed() {
                     actions.new_text_scale = Some(clamp_text_scale(text_pct / 100.0));
                 }
-                if ui.small_button("A+").on_hover_text("Increase UI text size").clicked() {
+                if ui
+                    .small_button("A+")
+                    .on_hover_text("Increase UI text size")
+                    .clicked()
+                {
                     actions.new_text_scale = Some(clamp_text_scale(
                         ((input.text_scale + 0.05) * 20.0).round() / 20.0,
                     ));
                 }
-                if (input.text_scale - 1.0).abs() > 0.005
-                    && ui.small_button("Reset Text").clicked()
+                if (input.text_scale - 1.0).abs() > 0.005 && ui.small_button("Reset Text").clicked()
                 {
                     actions.new_text_scale = Some(1.0);
                 }
@@ -563,8 +576,7 @@ fn render_text_and_scale_tab(
                     state.draft_ui_scale = next;
                     actions.new_ui_scale = Some(next);
                 }
-                if (input.ui_scale - 1.0).abs() > 0.005
-                    && ui.small_button("Reset Scale").clicked()
+                if (input.ui_scale - 1.0).abs() > 0.005 && ui.small_button("Reset Scale").clicked()
                 {
                     state.draft_ui_scale = 1.0;
                     actions.new_ui_scale = Some(1.0);
@@ -596,11 +608,7 @@ fn render_text_and_scale_tab(
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.small(
-                            RichText::new("LIVE PREVIEW")
-                                .strong()
-                                .color(p.text_muted),
-                        );
+                        ui.small(RichText::new("LIVE PREVIEW").strong().color(p.text_muted));
                         status_pill(ui, p, "active", StatusTone::Success);
                         status_pill(ui, p, "degraded", StatusTone::Warning);
                         badge_chip(ui, p, "Sample Badge", StatusTone::Accent);
@@ -736,9 +744,7 @@ fn theme_swatch_card(
                     palette.text_muted
                 };
                 let meta_galley = egui::WidgetText::from(
-                    RichText::new(meta)
-                        .size(palette.pt(10.5))
-                        .color(meta_color),
+                    RichText::new(meta).size(palette.pt(10.5)).color(meta_color),
                 )
                 .into_galley(
                     ui,
@@ -766,11 +772,7 @@ fn theme_swatch_card(
     resp
 }
 
-fn render_workspace_tab(
-    ui: &mut Ui,
-    input: &SettingsInput<'_>,
-    actions: &mut SettingsActions,
-) {
+fn render_workspace_tab(ui: &mut Ui, input: &SettingsInput<'_>, actions: &mut SettingsActions) {
     let p = input.palette;
 
     cockpit_card(
@@ -788,9 +790,11 @@ fn render_workspace_tab(
             }
             ui.add(
                 egui::Label::new(
-                    RichText::new("You can also collapse or expand the rail from the masthead button.")
-                        .size(p.pt(11.5))
-                        .color(p.text_muted),
+                    RichText::new(
+                        "You can also collapse or expand the rail from the masthead button.",
+                    )
+                    .size(p.pt(11.5))
+                    .color(p.text_muted),
                 )
                 .wrap(),
             );
@@ -845,11 +849,7 @@ fn render_workspace_tab(
     );
 }
 
-fn render_updates_tab(
-    ui: &mut Ui,
-    input: &SettingsInput<'_>,
-    actions: &mut SettingsActions,
-) {
+fn render_updates_tab(ui: &mut Ui, input: &SettingsInput<'_>, actions: &mut SettingsActions) {
     let p = input.palette;
 
     cockpit_card(
@@ -885,7 +885,13 @@ fn render_updates_tab(
                 .num_columns(2)
                 .spacing([14.0, 6.0])
                 .show(ui, |ui| {
-                    kv_row(ui, p, "Installed Version", &format!("v{CURRENT_VERSION}"), true);
+                    kv_row(
+                        ui,
+                        p,
+                        "Installed Version",
+                        &format!("v{CURRENT_VERSION}"),
+                        true,
+                    );
                     kv_row(ui, p, "Install Mode", input.install_target.label(), false);
                     kv_row(ui, p, "Platform", &platform, true);
                     #[cfg(not(feature = "store"))]
@@ -893,13 +899,7 @@ fn render_updates_tab(
                     kv_row(ui, p, "Repository", &repo, true);
                     match input.install_target {
                         InstallTarget::StandaloneBinary { exe_path } => {
-                            kv_row(
-                                ui,
-                                p,
-                                "Executable",
-                                &exe_path.display().to_string(),
-                                true,
-                            );
+                            kv_row(ui, p, "Executable", &exe_path.display().to_string(), true);
                         }
                         InstallTarget::MacAppBundle { app_dir } => {
                             kv_row(ui, p, "App Bundle", &app_dir.display().to_string(), true);
@@ -966,7 +966,10 @@ fn render_github_updates_card(
         |ui| {
             let mut auto_check = input.auto_check_updates;
             if ui
-                .checkbox(&mut auto_check, "Check for updates automatically on startup")
+                .checkbox(
+                    &mut auto_check,
+                    "Check for updates automatically on startup",
+                )
                 .changed()
             {
                 actions.new_auto_check_updates = Some(auto_check);
@@ -1069,7 +1072,9 @@ fn render_github_updates_card(
                 AppUpdateStatus::Installed { version, .. } => {
                     ui.colored_label(
                         p.success,
-                        format!("Installed Cockpit 360 v{version}. Restart to use the new version."),
+                        format!(
+                            "Installed Cockpit 360 v{version}. Restart to use the new version."
+                        ),
                     );
                     ui.add_space(8.0);
                     if primary_button(ui, p, "Restart Cockpit 360").clicked() {

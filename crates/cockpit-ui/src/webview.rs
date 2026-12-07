@@ -165,7 +165,10 @@ pub async fn serve_proxy_socket_or_http(
     token: String,
 ) -> Result<(), String> {
     let mut peek_buf = vec![0u8; 8192];
-    let n = stream.peek(&mut peek_buf).await.map_err(|e| e.to_string())?;
+    let n = stream
+        .peek(&mut peek_buf)
+        .await
+        .map_err(|e| e.to_string())?;
     if n == 0 {
         return Ok(());
     }
@@ -426,9 +429,7 @@ async fn relay_plugin_websocket(
         ..Default::default()
     });
     if let Ok(bytes) = init.to_json_bytes() {
-        let _ = out_tx
-            .send(cockpit_proto::Frame::control(bytes))
-            .await;
+        let _ = out_tx.send(cockpit_proto::Frame::control(bytes)).await;
     }
 
     let writer = tokio::spawn(async move {
@@ -473,7 +474,10 @@ async fn relay_plugin_websocket(
             };
             match ctrl {
                 ControlMessage::Init(_) => {}
-                ControlMessage::Ping { channel: None, extra } => {
+                ControlMessage::Ping {
+                    channel: None,
+                    extra,
+                } => {
                     if let Ok(b) = (ControlMessage::Pong {
                         channel: None,
                         extra,
@@ -702,8 +706,8 @@ pub fn run_webview_window(title: &str, url: &str) -> Result<(), String> {
             }
         }
 
-        let event_loop = EventLoop::new()
-            .map_err(|e| format!("failed to create winit event loop: {e}"))?;
+        let event_loop =
+            EventLoop::new().map_err(|e| format!("failed to create winit event loop: {e}"))?;
         let mut app = WebViewApp {
             title: window_title,
             url: target_url,

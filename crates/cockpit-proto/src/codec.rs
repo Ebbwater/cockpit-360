@@ -64,11 +64,7 @@ impl CockpitCodec {
 
     /// Validates a Cockpit channel ID (single-line ASCII without NUL).
     pub fn validate_channel(channel: &str) -> Result<(), CodecError> {
-        if !channel.is_ascii()
-            || channel
-                .bytes()
-                .any(|b| matches!(b, b'\n' | b'\r' | b'\0'))
-        {
+        if !channel.is_ascii() || channel.bytes().any(|b| matches!(b, b'\n' | b'\r' | b'\0')) {
             return Err(CodecError::InvalidChannelId);
         }
         Ok(())
@@ -80,8 +76,8 @@ impl CockpitCodec {
             return Err(CodecError::MissingChannelSeparator);
         };
         let channel_bytes = &body[..sep];
-        let channel = std::str::from_utf8(channel_bytes)
-            .map_err(|_| CodecError::InvalidChannelId)?;
+        let channel =
+            std::str::from_utf8(channel_bytes).map_err(|_| CodecError::InvalidChannelId)?;
         Self::validate_channel(channel)?;
         let channel = channel.to_owned();
         let payload = body.slice(sep + 1..);
@@ -259,10 +255,7 @@ mod tests {
         let ctrl = Frame::control(br#"{"command":"init","version":1}"#.as_slice());
         let mut buf = BytesMut::new();
         codec.encode(ctrl.clone(), &mut buf).unwrap();
-        assert_eq!(
-            &buf[..],
-            b"31\n\n{\"command\":\"init\",\"version\":1}"
-        );
+        assert_eq!(&buf[..], b"31\n\n{\"command\":\"init\",\"version\":1}");
         let decoded = codec.decode(&mut buf).unwrap().unwrap();
         assert_eq!(decoded, ctrl);
         assert!(buf.is_empty());

@@ -3,9 +3,8 @@ use egui::{Grid, RichText, ScrollArea, Ui};
 use crate::model::{ConfirmAction, HostSessionState, StorageSubTab, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    SplitConfig, badge_chip, cockpit_card, danger_button, format_bytes, format_rate,
-    hscroll_table, kv_row, page_header, primary_button, responsive_split, segmented_bar,
-    status_pill,
+    SplitConfig, badge_chip, cockpit_card, danger_button, format_bytes, format_rate, hscroll_table,
+    kv_row, page_header, primary_button, responsive_split, segmented_bar, status_pill,
 };
 
 pub struct StorageNavAction {
@@ -44,7 +43,10 @@ pub fn render_storage(
         .iter()
         .filter(|m| m.source.starts_with('/'))
         .fold((0u64, 0u64), |(tc, tu), m| {
-            (tc.saturating_add(m.total_bytes), tu.saturating_add(m.used_bytes))
+            (
+                tc.saturating_add(m.total_bytes),
+                tu.saturating_add(m.used_bytes),
+            )
         });
 
     ui.horizontal_wrapped(|ui| {

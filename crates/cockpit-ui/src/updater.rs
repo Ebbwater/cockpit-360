@@ -147,9 +147,7 @@ pub fn expected_asset_for(os: &str, arch: &str) -> Option<&'static str> {
 }
 
 fn endpoint_for(allow_override: bool, override_value: Option<&str>, default_url: &str) -> String {
-    if allow_override
-        && let Some(val) = override_value.map(str::trim).filter(|s| !s.is_empty())
-    {
+    if allow_override && let Some(val) = override_value.map(str::trim).filter(|s| !s.is_empty()) {
         return val.to_owned();
     }
     default_url.to_owned()
@@ -384,7 +382,9 @@ pub fn parse_sha256_file(text: &str, expected_filename: &str) -> Option<String> 
         }
         if let Some(name) = parts.next() {
             let clean_name = name.trim_start_matches('*');
-            if clean_name == expected_filename || clean_name.ends_with(&format!("/{expected_filename}")) {
+            if clean_name == expected_filename
+                || clean_name.ends_with(&format!("/{expected_filename}"))
+            {
                 return Some(hash.to_ascii_lowercase());
             }
         } else {
@@ -495,7 +495,10 @@ pub async fn check_for_update() -> Result<AppUpdateStatus, String> {
     ]);
 
     let out = cmd.output().await.map_err(|e| {
-        format!("Failed to run curl to check updates ({e}). You can check {releases}", releases = releases_page_url())
+        format!(
+            "Failed to run curl to check updates ({e}). You can check {releases}",
+            releases = releases_page_url()
+        )
     })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
@@ -652,7 +655,10 @@ async fn install_macos_bundle(
     app_dir: &Path,
 ) -> Result<(), String> {
     let mut ditto_x = Command::new("ditto");
-    ditto_x.args(["-x", "-k"]).arg(archive_path).arg(extract_dir);
+    ditto_x
+        .args(["-x", "-k"])
+        .arg(archive_path)
+        .arg(extract_dir);
     let out = ditto_x
         .output()
         .await
@@ -695,10 +701,7 @@ async fn install_macos_bundle(
     }
     let _ = fs::remove_file(&probe);
 
-    let backup = parent.join(format!(
-        ".Cockpit 360.app.bak-{}",
-        std::process::id()
-    ));
+    let backup = parent.join(format!(".Cockpit 360.app.bak-{}", std::process::id()));
     let _ = fs::remove_dir_all(&backup);
     if app_dir.exists() {
         fs::rename(app_dir, &backup)
@@ -903,7 +906,9 @@ mod tests {
         assert_eq!(mac.asset_name.as_deref(), Some("Cockpit-360-macOS.zip"));
         assert_eq!(
             mac.sha256_url.as_deref(),
-            Some("https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.0/Cockpit-360-macOS.zip.sha256")
+            Some(
+                "https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.0/Cockpit-360-macOS.zip.sha256"
+            )
         );
         assert_eq!(
             mac.expected_sha256.as_deref(),
@@ -963,7 +968,9 @@ mod tests {
         assert!(matches!(mac_dev, InstallTarget::ManualOnly { .. }));
 
         let win_store = detect_install_target_from_path(
-            Path::new(r"C:\Program Files\WindowsApps\Ebbwater.Cockpit360_0.1.0_x64\cockpit-360.exe"),
+            Path::new(
+                r"C:\Program Files\WindowsApps\Ebbwater.Cockpit360_0.1.0_x64\cockpit-360.exe",
+            ),
             "windows",
             "x86_64",
         );

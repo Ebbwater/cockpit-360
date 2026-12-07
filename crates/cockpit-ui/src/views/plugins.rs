@@ -135,7 +135,10 @@ pub fn render_plugins(
                     matches!(p.kind, PluginKind::NativeApp | PluginKind::PtyCommand)
                 }
                 PluginFilterMode::WebApps => {
-                    matches!(p.kind, PluginKind::ExternalWebApp | PluginKind::CockpitHtmlJs)
+                    matches!(
+                        p.kind,
+                        PluginKind::ExternalWebApp | PluginKind::CockpitHtmlJs
+                    )
                 }
                 PluginFilterMode::AllPackages => true,
             };
@@ -153,7 +156,9 @@ pub fn render_plugins(
     let narrow_pkg_h = (avail.y * 0.32).clamp(130.0, 220.0);
 
     wide_or_vscroll(ui, wide, "plugins_narrow_outer", |ui| {
-        let render_pkg_list = |ui: &mut Ui, session: &mut HostSessionState, cmds: &mut Vec<UiCommand>| {
+        let render_pkg_list = |ui: &mut Ui,
+                               session: &mut HostSessionState,
+                               cmds: &mut Vec<UiCommand>| {
             card_frame(palette).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_max_width(ui.available_width());
@@ -199,7 +204,10 @@ pub fn render_plugins(
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal_wrapped(|ui| {
                                         if ui
-                                            .selectable_label(is_sel, RichText::new(&p.label).strong())
+                                            .selectable_label(
+                                                is_sel,
+                                                RichText::new(&p.label).strong(),
+                                            )
                                             .clicked()
                                         {
                                             select_plugin(session, p, cmds);
@@ -227,8 +235,9 @@ pub fn render_plugins(
             });
         };
 
-        let mut render_workspace =
-            |ui: &mut Ui, session: &mut HostSessionState, cmds: &mut Vec<UiCommand>| {
+        let mut render_workspace = |ui: &mut Ui,
+                                    session: &mut HostSessionState,
+                                    cmds: &mut Vec<UiCommand>| {
             let Some(sel_id) = session.selected_plugin.clone() else {
                 card_frame(palette).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -236,12 +245,7 @@ pub fn render_plugins(
                 });
                 return;
             };
-            let Some(plugin) = session
-                .plugins
-                .iter()
-                .find(|p| p.id == sel_id)
-                .cloned()
-            else {
+            let Some(plugin) = session.plugins.iter().find(|p| p.id == sel_id).cloned() else {
                 return;
             };
 
@@ -616,64 +620,70 @@ fn render_processes_plugin(
                 .show(ui, |ui| {
                     hscroll_table(ui, "procs_grid_hscroll", |ui| {
                         Grid::new("procs_grid")
-                        .striped(true)
-                        .num_columns(7)
-                        .spacing([12.0, 5.0])
-                        .show(ui, |ui| {
-                            for (key, title) in [
-                                (ProcessSortKey::Pid, "PID"),
-                                (ProcessSortKey::User, "User"),
-                                (ProcessSortKey::Cpu, "CPU%"),
-                                (ProcessSortKey::Mem, "MEM%"),
-                                (ProcessSortKey::Rss, "RSS"),
-                                (ProcessSortKey::Etime, "Elapsed"),
-                                (ProcessSortKey::Cmd, "Command"),
-                            ] {
-                                let arrow = if session.processes_sort == key {
-                                    if session.processes_sort_asc {
-                                        " ^"
+                            .striped(true)
+                            .num_columns(7)
+                            .spacing([12.0, 5.0])
+                            .show(ui, |ui| {
+                                for (key, title) in [
+                                    (ProcessSortKey::Pid, "PID"),
+                                    (ProcessSortKey::User, "User"),
+                                    (ProcessSortKey::Cpu, "CPU%"),
+                                    (ProcessSortKey::Mem, "MEM%"),
+                                    (ProcessSortKey::Rss, "RSS"),
+                                    (ProcessSortKey::Etime, "Elapsed"),
+                                    (ProcessSortKey::Cmd, "Command"),
+                                ] {
+                                    let arrow = if session.processes_sort == key {
+                                        if session.processes_sort_asc {
+                                            " ^"
+                                        } else {
+                                            " v"
+                                        }
                                     } else {
-                                        " v"
-                                    }
-                                } else {
-                                    ""
-                                };
-                                if ui
-                                    .selectable_label(false, RichText::new(format!("{title}{arrow}")).strong())
-                                    .clicked()
-                                {
-                                    if session.processes_sort == key {
-                                        session.processes_sort_asc = !session.processes_sort_asc;
-                                    } else {
-                                        session.processes_sort = key;
-                                        session.processes_sort_asc = matches!(
-                                            key,
-                                            ProcessSortKey::User | ProcessSortKey::Cmd
-                                        );
+                                        ""
+                                    };
+                                    if ui
+                                        .selectable_label(
+                                            false,
+                                            RichText::new(format!("{title}{arrow}")).strong(),
+                                        )
+                                        .clicked()
+                                    {
+                                        if session.processes_sort == key {
+                                            session.processes_sort_asc =
+                                                !session.processes_sort_asc;
+                                        } else {
+                                            session.processes_sort = key;
+                                            session.processes_sort_asc = matches!(
+                                                key,
+                                                ProcessSortKey::User | ProcessSortKey::Cmd
+                                            );
+                                        }
                                     }
                                 }
-                            }
-                            ui.end_row();
-
-                            for r in rows.iter().take(200) {
-                                let sel = session.selected_pid == Some(r.pid);
-                                if ui.selectable_label(sel, r.pid.to_string()).clicked() {
-                                    session.selected_pid = Some(r.pid);
-                                }
-                                ui.label(&r.user);
-                                let cpu_col = if r.cpu >= 50.0 {
-                                    palette.warning
-                                } else {
-                                    palette.text_primary
-                                };
-                                ui.monospace(RichText::new(format!("{:.1}", r.cpu)).color(cpu_col));
-                                ui.monospace(format!("{:.1}", r.mem));
-                                ui.monospace(format_bytes(r.rss_kb * 1024));
-                                ui.monospace(&r.etime);
-                                ui.monospace(&r.cmd);
                                 ui.end_row();
-                            }
-                        });
+
+                                for r in rows.iter().take(200) {
+                                    let sel = session.selected_pid == Some(r.pid);
+                                    if ui.selectable_label(sel, r.pid.to_string()).clicked() {
+                                        session.selected_pid = Some(r.pid);
+                                    }
+                                    ui.label(&r.user);
+                                    let cpu_col = if r.cpu >= 50.0 {
+                                        palette.warning
+                                    } else {
+                                        palette.text_primary
+                                    };
+                                    ui.monospace(
+                                        RichText::new(format!("{:.1}", r.cpu)).color(cpu_col),
+                                    );
+                                    ui.monospace(format!("{:.1}", r.mem));
+                                    ui.monospace(format_bytes(r.rss_kb * 1024));
+                                    ui.monospace(&r.etime);
+                                    ui.monospace(&r.cmd);
+                                    ui.end_row();
+                                }
+                            });
                     });
                 });
         },
@@ -747,49 +757,51 @@ fn render_tailscale_plugin(
                 .show(ui, |ui| {
                     hscroll_table(ui, "ts_peers_grid_hscroll", |ui| {
                         Grid::new("ts_peers_grid")
-                        .striped(true)
-                        .num_columns(7)
-                        .spacing([12.0, 5.0])
-                        .show(ui, |ui| {
-                            ui.strong("Status");
-                            ui.strong("Hostname");
-                            ui.strong("IP");
-                            ui.strong("OS");
-                            ui.strong("Relay");
-                            ui.strong("RX");
-                            ui.strong("TX");
-                            ui.end_row();
-                            for peer in &ts.peers {
-                                status_pill(
-                                    ui,
-                                    palette,
-                                    if peer.online { "Online" } else { "Offline" },
-                                    if peer.online {
-                                        StatusTone::Success
-                                    } else {
-                                        StatusTone::Neutral
-                                    },
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.strong(&peer.hostname);
-                                    if peer.exit_node {
-                                        badge_chip(ui, palette, "EXIT", StatusTone::Warning);
-                                    } else if peer.exit_node_option {
-                                        badge_chip(ui, palette, "Exit opt", StatusTone::Info);
-                                    }
-                                });
-                                ui.monospace(peer.ips.first().map(String::as_str).unwrap_or("-"));
-                                ui.label(&peer.os);
-                                ui.monospace(if peer.relay.is_empty() {
-                                    "direct"
-                                } else {
-                                    &peer.relay
-                                });
-                                ui.monospace(format_bytes(peer.rx_bytes));
-                                ui.monospace(format_bytes(peer.tx_bytes));
+                            .striped(true)
+                            .num_columns(7)
+                            .spacing([12.0, 5.0])
+                            .show(ui, |ui| {
+                                ui.strong("Status");
+                                ui.strong("Hostname");
+                                ui.strong("IP");
+                                ui.strong("OS");
+                                ui.strong("Relay");
+                                ui.strong("RX");
+                                ui.strong("TX");
                                 ui.end_row();
-                            }
-                        });
+                                for peer in &ts.peers {
+                                    status_pill(
+                                        ui,
+                                        palette,
+                                        if peer.online { "Online" } else { "Offline" },
+                                        if peer.online {
+                                            StatusTone::Success
+                                        } else {
+                                            StatusTone::Neutral
+                                        },
+                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.strong(&peer.hostname);
+                                        if peer.exit_node {
+                                            badge_chip(ui, palette, "EXIT", StatusTone::Warning);
+                                        } else if peer.exit_node_option {
+                                            badge_chip(ui, palette, "Exit opt", StatusTone::Info);
+                                        }
+                                    });
+                                    ui.monospace(
+                                        peer.ips.first().map(String::as_str).unwrap_or("-"),
+                                    );
+                                    ui.label(&peer.os);
+                                    ui.monospace(if peer.relay.is_empty() {
+                                        "direct"
+                                    } else {
+                                        &peer.relay
+                                    });
+                                    ui.monospace(format_bytes(peer.rx_bytes));
+                                    ui.monospace(format_bytes(peer.tx_bytes));
+                                    ui.end_row();
+                                }
+                            });
                     });
                 });
         },

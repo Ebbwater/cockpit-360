@@ -52,11 +52,7 @@ pub struct ConnectionProfile {
 }
 
 impl ConnectionProfile {
-    pub fn new_ssh(
-        name: impl Into<String>,
-        target: impl Into<String>,
-        port: Option<u16>,
-    ) -> Self {
+    pub fn new_ssh(name: impl Into<String>, target: impl Into<String>, port: Option<u16>) -> Self {
         let name = name.into();
         let target = target.into();
         Self {
@@ -590,7 +586,12 @@ mod tests {
                     selected_unit: Some("nginx.service".into()),
                 },
                 SavedSessionEntry {
-                    profile: ConnectionProfile::new_ws("db", "wss://db.example:9090", "admin", true),
+                    profile: ConnectionProfile::new_ws(
+                        "db",
+                        "wss://db.example:9090",
+                        "admin",
+                        true,
+                    ),
                     active_tab: ViewTab::Overview,
                     selected_unit: None,
                 },
@@ -633,7 +634,10 @@ mod tests {
 
         // Legacy `preferences.json` without `theme` migrates cleanly via `dark_mode`
         let legacy_light: UiPreferences = normalize_preferences(
-            serde_json::from_str(r#"{"dark_mode":false,"sidebar_open":true,"terminal_font_size":15.0}"#).unwrap(),
+            serde_json::from_str(
+                r#"{"dark_mode":false,"sidebar_open":true,"terminal_font_size":15.0}"#,
+            )
+            .unwrap(),
         );
         assert_eq!(legacy_light.resolved_theme(), ThemeId::CockpitLight);
         assert_eq!(legacy_light.text_scale, 1.0);
@@ -642,7 +646,8 @@ mod tests {
 
         // Out-of-range scales are safely clamped
         let clamped = normalize_preferences(
-            serde_json::from_str(r#"{"text_scale":5.0,"ui_scale":0.1,"terminal_font_size":99.0}"#).unwrap(),
+            serde_json::from_str(r#"{"text_scale":5.0,"ui_scale":0.1,"terminal_font_size":99.0}"#)
+                .unwrap(),
         );
         assert_eq!(clamped.text_scale, 1.40);
         assert_eq!(clamped.ui_scale, 0.75);

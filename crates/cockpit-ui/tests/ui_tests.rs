@@ -14,7 +14,11 @@ fn connection_manager_renders_headless() {
 
     harness.run();
     assert!(harness.query_by_label("Cockpit 360").is_some());
-    assert!(harness.query_by_label("Connect to Linux Cockpit Host").is_some());
+    assert!(
+        harness
+            .query_by_label("Connect to Linux Cockpit Host")
+            .is_some()
+    );
     assert!(harness.query_by_label("SSH Tunnel").is_some());
     assert!(harness.query_by_label("WebSocket").is_some());
     assert!(harness.query_by_label("Tailscale Hosts").is_some());
@@ -126,7 +130,11 @@ fn local_bridge_session_populates_overview_and_systemd_views() {
 
     harness.get_by_label("Files").click();
     harness.run_steps(2);
-    assert!(harness.query_by_label("Remote Files (fsread1 / fswatch1 / fsreplace1)").is_some());
+    assert!(
+        harness
+            .query_by_label("Remote Files (fsread1 / fswatch1 / fsreplace1)")
+            .is_some()
+    );
 
     harness.get_by_label("Plugins").click();
     harness.run_steps(2);
@@ -199,8 +207,7 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
     async fn http_get(addr: &str, path: &str) -> Vec<u8> {
         let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
         tcp.write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
+            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
         )
         .await
         .unwrap();
@@ -271,7 +278,11 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
         );
 
         // 2. Verify `/cockpit/@localhost/<pkg>/...` prefix normalization + package HTTP stream.
-        let pkg_raw = http_get(addr, &format!("{prefix}/cockpit/@localhost/system/index.html")).await;
+        let pkg_raw = http_get(
+            addr,
+            &format!("{prefix}/cockpit/@localhost/system/index.html"),
+        )
+        .await;
         let pkg_resp = String::from_utf8_lossy(&pkg_raw);
         assert!(
             pkg_resp.starts_with("HTTP/1.1 200 OK"),
@@ -288,11 +299,9 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
         );
 
         // 4. Connect over WebSocket `/p/<token>/cockpit/socket` to the same loopback proxy!
-        let ws_session = connect_ws(WsConfig::new(format!(
-            "ws://{addr}{prefix}/cockpit/socket"
-        )))
-        .await
-        .expect("connect_ws to PluginProxy");
+        let ws_session = connect_ws(WsConfig::new(format!("ws://{addr}{prefix}/cockpit/socket")))
+            .await
+            .expect("connect_ws to PluginProxy");
         let ws_client =
             CockpitClient::connect(ws_session.tx, ws_session.rx, InitOptions::default())
                 .await
@@ -372,7 +381,10 @@ fn connect_modal_resizes_and_repositions_dynamically_with_viewport() {
         new_conn.max.x < saved.min.x,
         "expected wide modal panes side-by-side: new_conn={new_conn:?}, saved={saved:?}"
     );
-    assert!(saved.max.x <= 1200.0, "saved pane overflowed viewport: {saved:?}");
+    assert!(
+        saved.max.x <= 1200.0,
+        "saved pane overflowed viewport: {saved:?}"
+    );
 
     // Drag the splitter handle to the right to widen the left pane.
     let splitter_x = saved.min.x - 5.0;
@@ -443,9 +455,7 @@ fn responsive_split_module_views_adapt_on_resize() {
     let mut loaded = false;
     while start.elapsed() < Duration::from_secs(25) {
         harness.run_steps(1);
-        if harness.query_by_label("Health").is_some()
-            && harness.query_by_label("Usage").is_some()
-        {
+        if harness.query_by_label("Health").is_some() && harness.query_by_label("Usage").is_some() {
             loaded = true;
             break;
         }
@@ -782,7 +792,11 @@ fn settings_panel_switches_themes_text_size_app_scale_and_updates() {
     harness.get_by_label("Workspace").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("Show navigation sidebar").is_some());
-    assert!(harness.query_by_label("Reset Appearance to Defaults").is_some());
+    assert!(
+        harness
+            .query_by_label("Reset Appearance to Defaults")
+            .is_some()
+    );
     harness.get_by_label("Reset Appearance to Defaults").click();
     harness.run_steps(3);
     assert!((harness.ctx.zoom_factor() - 1.0).abs() < 0.01);
@@ -880,11 +894,19 @@ fn firewall_delete_row_click_opens_confirmation_dialog() {
         .build_eframe(move |_| app);
 
     harness.run_steps(2);
-    assert!(harness.query_by_label("Confirm Delete Firewall Rule").is_none());
+    assert!(
+        harness
+            .query_by_label("Confirm Delete Firewall Rule")
+            .is_none()
+    );
     harness.get_by_label("Delete").click();
     harness.run_steps(2);
 
-    assert!(harness.query_by_label("Confirm Delete Firewall Rule").is_some());
+    assert!(
+        harness
+            .query_by_label("Confirm Delete Firewall Rule")
+            .is_some()
+    );
     assert!(
         harness
             .query_all_by_label_contains("drop your current SSH")
@@ -893,7 +915,11 @@ fn firewall_delete_row_click_opens_confirmation_dialog() {
     );
     harness.get_by_label("Cancel").click();
     harness.run_steps(2);
-    assert!(harness.query_by_label("Confirm Delete Firewall Rule").is_none());
+    assert!(
+        harness
+            .query_by_label("Confirm Delete Firewall Rule")
+            .is_none()
+    );
 }
 
 #[cfg(feature = "store")]

@@ -159,7 +159,9 @@ pub fn render_journal(
                     if pane == 0 {
                         render_journal_list(ui, palette, session, visible_len, wide, narrow_list_h);
                     } else {
-                        render_journal_inspector(ui, palette, session, cmds, &mut nav, wide, avail.y);
+                        render_journal_inspector(
+                            ui, palette, session, cmds, &mut nav, wide, avail.y,
+                        );
                     }
                 },
             );
@@ -286,10 +288,7 @@ fn render_journal_inspector(
                     ui.ctx().copy_text(entry.raw_json.clone());
                 }
                 if !entry.unit.is_empty() {
-                    if ui
-                        .small_button(format!("Filter: {}", entry.unit))
-                        .clicked()
-                    {
+                    if ui.small_button(format!("Filter: {}", entry.unit)).clicked() {
                         session.journal_unit_filter = entry.unit.clone();
                         cmds.push(UiCommand::StartJournal {
                             session_id: session.id,
@@ -341,9 +340,7 @@ fn render_journal_inspector(
                 .inner_margin(8.0)
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.add(
-                        egui::Label::new(RichText::new(&entry.message).monospace()).wrap(),
-                    );
+                    ui.add(egui::Label::new(RichText::new(&entry.message).monospace()).wrap());
                 });
 
             ui.add_space(8.0);

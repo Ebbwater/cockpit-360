@@ -34,7 +34,9 @@ fn main() {
 
     if let Err(err) = res.compile() {
         if env::var("COCKPIT_REQUIRE_VERSIONINFO").as_deref() == Ok("1") {
-            panic!("cockpit-ui build.rs: winresource failed while COCKPIT_REQUIRE_VERSIONINFO=1: {err}");
+            panic!(
+                "cockpit-ui build.rs: winresource failed while COCKPIT_REQUIRE_VERSIONINFO=1: {err}"
+            );
         }
         println!("cargo:warning=cockpit-ui build.rs: winresource failed: {err}");
     }

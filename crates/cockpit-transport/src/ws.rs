@@ -102,11 +102,7 @@ impl WsConfig {
     }
 
     /// Configures WebSocket keepalive ping interval and liveness timeout.
-    pub fn with_keepalive(
-        mut self,
-        interval: Option<Duration>,
-        timeout: Option<Duration>,
-    ) -> Self {
+    pub fn with_keepalive(mut self, interval: Option<Duration>, timeout: Option<Duration>) -> Self {
         self.keepalive_interval = interval;
         self.keepalive_timeout = timeout;
         self
@@ -460,13 +456,8 @@ where
     let mut auth_header = initial_auth.to_owned();
 
     for _round in 0..4 {
-        let resp = send_login_request(
-            endpoint,
-            Arc::clone(&tls_config),
-            &auth_header,
-            superuser,
-        )
-        .await?;
+        let resp =
+            send_login_request(endpoint, Arc::clone(&tls_config), &auth_header, superuser).await?;
 
         match resp.status_code {
             200 => {
@@ -487,15 +478,11 @@ where
                     )));
                 }
                 let detail = extract_error_detail(&resp.body, &resp.status_reason);
-                return Err(TransportError::AuthFailed(format!(
-                    "HTTP 401 ({detail})"
-                )));
+                return Err(TransportError::AuthFailed(format!("HTTP 401 ({detail})")));
             }
             403 => {
                 let detail = extract_error_detail(&resp.body, &resp.status_reason);
-                return Err(TransportError::AuthFailed(format!(
-                    "HTTP 403 ({detail})"
-                )));
+                return Err(TransportError::AuthFailed(format!("HTTP 403 ({detail})")));
             }
             // Fallback for non-cockpit-ws proxies/servers that don't expose `/cockpit/login`
             // and expect `Authorization: Basic` directly on `/cockpit/socket`.
@@ -541,19 +528,20 @@ async fn send_login_request(
         let server_name = ServerName::try_from(endpoint.host.clone())
             .map_err(|e| TransportError::TlsConfig(e.to_string()))?;
         let connector = TlsConnector::from(tls_config);
-        let mut tls = tokio::time::timeout(
-            Duration::from_secs(15),
-            connector.connect(server_name, tcp),
-        )
-        .await
-        .map_err(|_| TransportError::TlsConfig("TLS handshake timed out".into()))?
-        .map_err(|e| TransportError::TlsConfig(e.to_string()))?;
+        let mut tls =
+            tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, tcp))
+                .await
+                .map_err(|_| TransportError::TlsConfig("TLS handshake timed out".into()))?
+                .map_err(|e| TransportError::TlsConfig(e.to_string()))?;
         tls.write_all(request.as_bytes()).await?;
         tls.flush().await?;
         tokio::time::timeout(Duration::from_secs(15), read_http_response(&mut tls))
             .await
             .map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::TimedOut, "HTTP login response timed out")
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "HTTP login response timed out",
+                )
             })??
     } else {
         let mut tcp = tcp;
@@ -562,7 +550,10 @@ async fn send_login_request(
         tokio::time::timeout(Duration::from_secs(15), read_http_response(&mut tcp))
             .await
             .map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::TimedOut, "HTTP login response timed out")
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "HTTP login response timed out",
+                )
             })??
     };
 

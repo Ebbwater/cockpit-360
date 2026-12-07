@@ -122,7 +122,14 @@ impl TerminalEmulator {
         let fg_a = fg_default.to_array();
         let bg_a = bg_default.to_array();
         let theme_hash = u64::from_le_bytes([
-            fg_a[0], fg_a[1], fg_a[2], bg_a[0], bg_a[1], bg_a[2], u8::from(is_dark), 0x5A,
+            fg_a[0],
+            fg_a[1],
+            fg_a[2],
+            bg_a[0],
+            bg_a[1],
+            bg_a[2],
+            u8::from(is_dark),
+            0x5A,
         ]);
         if self.cached_gen == self.generation
             && self.cached_cols == self.cols
@@ -307,7 +314,10 @@ impl TerminalEmulator {
         };
 
         let (rect, response) = ui.allocate_exact_size(
-            Vec2::new(avail.x.max(char_w * 12.0 + 12.0), avail.y.max(row_h * 4.0 + 12.0)),
+            Vec2::new(
+                avail.x.max(char_w * 12.0 + 12.0),
+                avail.y.max(row_h * 4.0 + 12.0),
+            ),
             Sense::click(),
         );
 
@@ -393,7 +403,11 @@ impl TerminalEmulator {
                 };
                 painter.rect_filled(cur_rect, 1.0, c);
             }
-            painter.galley(Pos2::new(origin.x, y), Arc::clone(&cached.galley), fg_default);
+            painter.galley(
+                Pos2::new(origin.x, y),
+                Arc::clone(&cached.galley),
+                fg_default,
+            );
         }
 
         if scrollback > 0 {
@@ -512,7 +526,8 @@ fn collect_event_bytes(ev: &egui::Event, bracketed_paste: bool, out: &mut Vec<u8
         } => {
             if let Some(seq) = key_to_ansi(*key, *modifiers) {
                 out.extend_from_slice(seq);
-            } else if modifiers.alt && !modifiers.ctrl
+            } else if modifiers.alt
+                && !modifiers.ctrl
                 && let Some(ch) = key_to_ascii_lower(*key, modifiers.shift)
             {
                 out.push(0x1b);
@@ -686,7 +701,11 @@ fn ansi_256_color(idx: u8, is_dark: bool) -> Color32 {
     ];
     match idx {
         0..=15 => {
-            let table = if is_dark { &ANSI_16_DARK } else { &ANSI_16_LIGHT };
+            let table = if is_dark {
+                &ANSI_16_DARK
+            } else {
+                &ANSI_16_LIGHT
+            };
             let [r, g, b] = table[idx as usize];
             Color32::from_rgb(r, g, b)
         }

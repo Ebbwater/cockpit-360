@@ -587,10 +587,21 @@ pub enum PendingAuthModal {
 pub enum ConfirmAction {
     Reboot,
     PowerOff,
-    UnmountFilesystem { mountpoint: String },
-    KillProcess { pid: u32, cmd: String, sig: String },
-    DeleteUser { username: String },
-    DeletePath { dir: String, path: String },
+    UnmountFilesystem {
+        mountpoint: String,
+    },
+    KillProcess {
+        pid: u32,
+        cmd: String,
+        sig: String,
+    },
+    DeleteUser {
+        username: String,
+    },
+    DeletePath {
+        dir: String,
+        path: String,
+    },
     DeleteFirewallRule {
         session_id: u64,
         backend: String,
