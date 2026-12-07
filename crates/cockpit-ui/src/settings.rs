@@ -555,7 +555,7 @@ fn render_text_and_scale_tab(
                 let mut draft_pct = (state.draft_ui_scale * 100.0).round();
                 let resp = ui
                     .add(
-                        egui::Slider::new(&mut draft_pct, 75.0..=175.0)
+                        egui::Slider::new(&mut draft_pct, 75.0..=200.0)
                             .step_by(5.0)
                             .suffix("%")
                             .show_value(true),
@@ -588,6 +588,7 @@ fn render_text_and_scale_tab(
                     ("100%", 1.00),
                     ("125%", 1.25),
                     ("150%", 1.50),
+                    ("200%", 2.00),
                 ] {
                     let active = (input.ui_scale - val).abs() < 0.02;
                     if ui.selectable_label(active, label).clicked() {
