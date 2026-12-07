@@ -124,6 +124,7 @@ if command -v openssl >/dev/null && openssl genpkey -algorithm Ed25519 -out "$tm
     REAL_HASH="$(shasum -a 256 "$tmp/real-archive" | awk '{print $1}')"
   fi
   printf '%s  Cockpit-360-macOS.zip\n' "$REAL_HASH" > "$tmp/SHA256SUMS"
+  cp "$tmp/SHA256SUMS" "$tmp/ARCHIVE.sha256"
   openssl pkeyutl -sign -rawin -inkey "$tmp/priv.pem" -in "$tmp/SHA256SUMS" | openssl base64 -A > "$tmp/SHA256SUMS.sig"
   printf '\n' >> "$tmp/SHA256SUMS.sig"
 
@@ -153,7 +154,7 @@ done
 case "\$url" in
   *SHA256SUMS) cp "$tmp/SHA256SUMS" "\$out" ;;
   *SHA256SUMS.sig) cp "$tmp/SHA256SUMS.sig" "\$out" ;;
-  *.sha256) cp "$tmp/SHA256SUMS" "\$out" ;;
+  *.sha256) cp "$tmp/ARCHIVE.sha256" "\$out" ;;
   *) cp "$tmp/real-archive" "\$out" ;;
 esac
 EOF
@@ -162,12 +163,13 @@ EOF
   set +e
   env PATH="$stub_signed:$PATH" COCKPIT360_INSTALL_DIR="$tmp/apps" COCKPIT360_RELEASE_PUBKEY_PEM="$PUB_PEM" bash "$INSTALLER" >"$tmp/signed-good.log" 2>&1
   signed_good_rc=$?
-  printf 'tampered  Cockpit-360-macOS.zip\n' > "$tmp/SHA256SUMS"
+  printf '%s  Cockpit-360-macOS.zip\n' "0000000000000000000000000000000000000000000000000000000000000000" > "$tmp/SHA256SUMS"
   env PATH="$stub_signed:$PATH" COCKPIT360_INSTALL_DIR="$tmp/apps" COCKPIT360_RELEASE_PUBKEY_PEM="$PUB_PEM" bash "$INSTALLER" >"$tmp/signed-bad.log" 2>&1
   signed_bad_rc=$?
   set -e
 
   test "$signed_good_rc" -eq 0
   test "$signed_bad_rc" -ne 0
-  grep -qi 'signature' "$tmp/signed-bad.log"
+  grep -qi 'signature verification failed' "$tmp/signed-bad.log"
 fi
+echo "PASS: all install checksum and Ed25519 signature tests passed"

@@ -1022,21 +1022,12 @@ pub fn segmented_bar(
         StrokeKind::Inside,
     );
 
-    resp.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(
-            egui::Role::Meter,
-            true,
-            if tooltip_lines.is_empty() {
-                "Resource allocation bar".to_owned()
-            } else {
-                format!("Resource allocation: {}", tooltip_lines.join(", "))
-            },
-        );
-        if !tooltip_lines.is_empty() {
-            info.current_text_value = Some(tooltip_lines.join(", "));
-        }
-        info
-    });
+    let meter_label = if tooltip_lines.is_empty() {
+        "Resource allocation bar".to_owned()
+    } else {
+        format!("Resource allocation: {}", tooltip_lines.join(", "))
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Meter, true, meter_label.clone()));
 
     if !tooltip_lines.is_empty() {
         resp.on_hover_text(tooltip_lines.join("\n"));
@@ -1198,11 +1189,9 @@ pub fn time_series_chart(
         } else {
             format!("{}; {scale_desc}", summary_parts.join(", "))
         };
+        let chart_summary = format!("{chart_label}: {summary_value}");
         resp.widget_info(|| {
-            let mut info =
-                egui::WidgetInfo::labeled(egui::Role::GraphicsObject, true, chart_label.clone());
-            info.current_text_value = Some(summary_value.clone());
-            info
+            egui::WidgetInfo::labeled(egui::Role::GraphicsObject, true, chart_summary.clone())
         });
 
         // Hover crosshair & value tooltip
@@ -1243,11 +1232,9 @@ pub fn time_series_chart(
             FontId::proportional(palette.pt(11.5)),
             palette.text_muted,
         );
+        let empty_summary = format!("{chart_label}: Collecting telemetry samples...");
         resp.widget_info(|| {
-            let mut info =
-                egui::WidgetInfo::labeled(egui::Role::GraphicsObject, true, chart_label.clone());
-            info.current_text_value = Some("Collecting telemetry samples...".to_owned());
-            info
+            egui::WidgetInfo::labeled(egui::Role::GraphicsObject, true, empty_summary.clone())
         });
     }
 }
