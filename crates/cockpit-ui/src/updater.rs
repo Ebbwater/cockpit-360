@@ -146,17 +146,47 @@ pub fn expected_asset_for(os: &str, arch: &str) -> Option<&'static str> {
     expected_assets_for(os, arch).first().copied()
 }
 
+fn endpoint_for(allow_override: bool, override_value: Option<&str>, default_url: &str) -> String {
+    if allow_override
+        && let Some(val) = override_value.map(str::trim).filter(|s| !s.is_empty())
+    {
+        return val.to_owned();
+    }
+    default_url.to_owned()
+}
+
 pub fn configured_repo() -> String {
-    std::env::var("COCKPIT360_REPO")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_REPO.to_owned())
+    let env_repo = std::env::var("COCKPIT360_REPO").ok();
+    endpoint_for(cfg!(debug_assertions), env_repo.as_deref(), DEFAULT_REPO)
+}
+
+#[cfg(not(feature = "store"))]
+pub fn update_api_url() -> String {
+    let default_url = format!(
+        "https://api.github.com/repos/{}/releases/latest",
+        configured_repo()
+    );
+    let env_url = std::env::var("COCKPIT360_UPDATE_API_URL").ok();
+    endpoint_for(cfg!(debug_assertions), env_url.as_deref(), &default_url)
+}
+
+#[cfg(not(feature = "store"))]
+pub fn is_trusted_release_asset_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.host_str() == Some("github.com")
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
 }
 
 #[cfg(not(feature = "store"))]
 pub fn releases_page_url() -> String {
-    format!("https://github.com/{}/releases", configured_repo())
+    let default_url = format!("https://github.com/{DEFAULT_REPO}/releases");
+    let custom_url = format!("https://github.com/{}/releases", configured_repo());
+    endpoint_for(cfg!(debug_assertions), Some(&custom_url), &default_url)
 }
 
 #[cfg(not(feature = "store"))]
@@ -290,6 +320,9 @@ pub fn parse_github_release(
 
     for &target_name in candidates {
         if let Some(a) = rel.assets.iter().find(|a| a.name == target_name) {
+            if !is_trusted_release_asset_url(&a.browser_download_url) {
+                return Err(format!("Untrusted release asset URL for {target_name}"));
+            }
             asset_name = Some(a.name.clone());
             asset_url = Some(a.browser_download_url.clone());
             if let Some(d) = &a.digest
@@ -301,11 +334,20 @@ pub fn parse_github_release(
             }
             let sha_name = format!("{target_name}.sha256");
             if let Some(sa) = rel.assets.iter().find(|a| a.name == sha_name) {
+                if !is_trusted_release_asset_url(&sa.browser_download_url) {
+                    return Err(format!("Untrusted release checksum URL for {sha_name}"));
+                }
                 sha256_url = Some(sa.browser_download_url.clone());
             }
             break;
         }
     }
+
+    let html_url = if is_trusted_release_asset_url(&rel.html_url) {
+        rel.html_url
+    } else {
+        String::new()
+    };
 
     let version = rel
         .tag_name
@@ -317,7 +359,7 @@ pub fn parse_github_release(
     Ok(ReleaseInfo {
         version,
         tag_name: rel.tag_name,
-        html_url: rel.html_url,
+        html_url,
         notes: rel.body,
         asset_name,
         asset_url,
@@ -432,22 +474,17 @@ fn resolve_curl_binary() -> String {
 
 #[cfg(not(feature = "store"))]
 pub async fn check_for_update() -> Result<AppUpdateStatus, String> {
-    let api_url = std::env::var("COCKPIT360_UPDATE_API_URL")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            format!(
-                "https://api.github.com/repos/{}/releases/latest",
-                configured_repo()
-            )
-        });
+    let api_url = update_api_url();
 
     let curl = resolve_curl_binary();
     let mut cmd = Command::new(&curl);
     configure_hidden_command(&mut cmd);
     cmd.args([
         "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
         "--max-time",
         "10",
         "-H",
@@ -523,6 +560,9 @@ pub async fn download_and_install_update(info: &ReleaseInfo) -> Result<InstallTa
         .asset_url
         .as_deref()
         .ok_or_else(|| "Release has no matching binary asset for this platform".to_owned())?;
+    if !is_trusted_release_asset_url(asset_url) {
+        return Err(format!("Untrusted release asset URL: {asset_url}"));
+    }
     let asset_name = info
         .asset_name
         .as_deref()
@@ -534,9 +574,20 @@ pub async fn download_and_install_update(info: &ReleaseInfo) -> Result<InstallTa
     let curl = resolve_curl_binary();
     let mut dl = Command::new(&curl);
     configure_hidden_command(&mut dl);
-    dl.args(["-fsSL", "--retry", "2", "--max-time", "120", "-o"])
-        .arg(&archive_path)
-        .arg(asset_url);
+    dl.args([
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--retry",
+        "2",
+        "--max-time",
+        "120",
+        "-o",
+    ])
+    .arg(&archive_path)
+    .arg(asset_url);
     let dl_out = dl
         .output()
         .await
@@ -549,9 +600,21 @@ pub async fn download_and_install_update(info: &ReleaseInfo) -> Result<InstallTa
     // Require a verifiable SHA-256 via release asset digest or .sha256 sidecar before extraction.
     let mut sidecar_text: Option<String> = None;
     if let Some(sha_url) = &info.sha256_url {
+        if !is_trusted_release_asset_url(sha_url) {
+            return Err(format!("Untrusted release checksum URL: {sha_url}"));
+        }
         let mut sha_cmd = Command::new(&curl);
         configure_hidden_command(&mut sha_cmd);
-        sha_cmd.args(["-fsSL", "--max-time", "15", sha_url]);
+        sha_cmd.args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "15",
+            sha_url,
+        ]);
         if let Ok(sha_out) = sha_cmd.output().await
             && sha_out.status.success()
         {
@@ -813,24 +876,24 @@ mod tests {
             "assets": [
                 {
                     "name": "Cockpit-360-macOS.zip",
-                    "browser_download_url": "https://example.test/Cockpit-360-macOS.zip",
+                    "browser_download_url": "https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.0/Cockpit-360-macOS.zip",
                     "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                 },
                 {
                     "name": "Cockpit-360-macOS.zip.sha256",
-                    "browser_download_url": "https://example.test/Cockpit-360-macOS.zip.sha256"
+                    "browser_download_url": "https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.0/Cockpit-360-macOS.zip.sha256"
                 },
                 {
                     "name": "Cockpit-360-Linux-x86_64.tar.gz",
-                    "browser_download_url": "https://example.test/Cockpit-360-Linux-x86_64.tar.gz"
+                    "browser_download_url": "https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.0/Cockpit-360-Linux-x86_64.tar.gz"
                 },
                 {
                     "name": "Cockpit-360-Linux-arm64.tar.gz",
-                    "browser_download_url": "https://example.test/Cockpit-360-Linux-arm64.tar.gz"
+                    "browser_download_url": "https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.0/Cockpit-360-Linux-arm64.tar.gz"
                 },
                 {
                     "name": "Cockpit-360-macOS-x86_64.zip",
-                    "browser_download_url": "https://example.test/Cockpit-360-macOS-x86_64.zip"
+                    "browser_download_url": "https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.0/Cockpit-360-macOS-x86_64.zip"
                 }
             ]
         }"#;
@@ -840,7 +903,7 @@ mod tests {
         assert_eq!(mac.asset_name.as_deref(), Some("Cockpit-360-macOS.zip"));
         assert_eq!(
             mac.sha256_url.as_deref(),
-            Some("https://example.test/Cockpit-360-macOS.zip.sha256")
+            Some("https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.0/Cockpit-360-macOS.zip.sha256")
         );
         assert_eq!(
             mac.expected_sha256.as_deref(),
@@ -950,6 +1013,54 @@ mod tests {
             resolve_release_sha256(&from_sidecar, Some(&text)).unwrap(),
             hash
         );
+    }
+
+    #[test]
+    fn trusted_asset_urls_are_accepted_and_others_rejected() {
+        let good = "https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.0/Cockpit-360-Linux-x86_64.tar.gz";
+        assert!(is_trusted_release_asset_url(good));
+        assert!(!is_trusted_release_asset_url(
+            "http://github.com/Ebbwater/cockpit-360/x"
+        ));
+        assert!(!is_trusted_release_asset_url("file:///etc/passwd"));
+        assert!(!is_trusted_release_asset_url(
+            "https://evil.test/Cockpit-360-Linux-x86_64.tar.gz"
+        ));
+    }
+
+    #[test]
+    fn endpoint_override_is_ignored_when_overrides_are_disabled() {
+        assert_eq!(
+            endpoint_for(
+                false,
+                Some("https://evil.test/api"),
+                "https://api.github.com/default"
+            ),
+            "https://api.github.com/default"
+        );
+        assert_eq!(
+            endpoint_for(
+                true,
+                Some("https://fixture.test/api"),
+                "https://api.github.com/default"
+            ),
+            "https://fixture.test/api"
+        );
+    }
+
+    #[test]
+    fn untrusted_asset_url_fails_release_parse() {
+        let payload = br#"{
+            "tag_name": "v0.2.0",
+            "assets": [
+                {
+                    "name": "Cockpit-360-Linux-x86_64.tar.gz",
+                    "browser_download_url": "https://evil.test/Cockpit-360-Linux-x86_64.tar.gz"
+                }
+            ]
+        }"#;
+        let err = parse_github_release(payload, "linux", "x86_64").unwrap_err();
+        assert!(err.contains("Untrusted release asset URL"), "{err}");
     }
 }
 
