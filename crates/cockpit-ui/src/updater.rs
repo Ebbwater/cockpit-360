@@ -454,9 +454,9 @@ fn parse_hex_pubkey(raw: &str) -> Result<[u8; 32], String> {
         return Err("Ed25519 public key override must be 64 hex characters".to_owned());
     }
     let mut out = [0u8; 32];
-    for (idx, chunk) in trimmed.as_bytes().chunks_exact(2).enumerate() {
-        let s = std::str::from_utf8(chunk).map_err(|e| e.to_string())?;
-        out[idx] = u8::from_str_radix(s, 16).map_err(|e| e.to_string())?;
+    for (idx, dst) in out.iter_mut().enumerate() {
+        let hex_pair = &trimmed[idx * 2..idx * 2 + 2];
+        *dst = u8::from_str_radix(hex_pair, 16).map_err(|e| e.to_string())?;
     }
     Ok(out)
 }
@@ -723,9 +723,9 @@ pub async fn download_and_install_update(info: &ReleaseInfo) -> Result<InstallTa
     // Require a verifiable SHA-256 via release asset digest or .sha256 sidecar before extraction.
     let mut sidecar_text: Option<String> = None;
     if let Some(sha_url) = &info.sha256_url {
-        let _ = is_trusted_release_asset_url(sha_url)
-            .then_some(())
-            .ok_or_else(|| format!("Untrusted release checksum URL: {sha_url}"))?;
+        if !is_trusted_release_asset_url(sha_url) {
+            return Err(format!("Untrusted release checksum URL: {sha_url}"));
+        }
         if let Ok(bytes) = fetch_trusted_https_bytes(&curl, sha_url, "release checksum").await {
             sidecar_text = Some(String::from_utf8_lossy(&bytes).into_owned());
         }
