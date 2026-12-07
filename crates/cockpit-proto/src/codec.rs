@@ -364,4 +364,24 @@ mod tests {
             Err(CodecError::InvalidChannelId)
         ));
     }
+
+    #[test]
+    fn rejects_oversized_stdio_and_ws_frames() {
+        let mut codec = CockpitCodec::with_max_frame_size(12);
+        let big = Frame::channel("ch", b"0123456789ab".as_slice());
+
+        let mut dst = BytesMut::new();
+        assert!(matches!(
+            codec.encode(big.clone(), &mut dst),
+            Err(CodecError::FrameTooLarge { len: 15, max: 12 })
+        ));
+        assert!(matches!(
+            codec.encode_ws_frame(big),
+            Err(CodecError::FrameTooLarge { len: 15, max: 12 })
+        ));
+        assert!(matches!(
+            codec.decode_ws_bytes(Bytes::from_static(b"ch\n0123456789ab")),
+            Err(CodecError::FrameTooLarge { len: 15, max: 12 })
+        ));
+    }
 }
