@@ -28,6 +28,7 @@ jobs:
           bash -n deploy/mac/tests/install-checksum-test.sh
           bash -n deploy/linux/package-deb.sh
           bash -n deploy/linux/package-appimage.sh
+          bash -n scripts/smoke-xvfb.sh
           bash -n deploy/windows/cross-build.sh
           bash -n deploy/windows/msix/bootstrap-makemsix.sh
           bash -n deploy/windows/msix/package-msix.sh
@@ -52,6 +53,12 @@ jobs:
 
       - name: Check pure-Rust russh transport feature
         run: cargo check -p cockpit-transport --features russh --locked
+
+      - name: Run headless Xvfb binary smoke test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libxkbcommon-x11-0 libgl1-mesa-dri
+          bash scripts/smoke-xvfb.sh
 
   cross-platform:
     name: ${{ matrix.os }} (check & test)
