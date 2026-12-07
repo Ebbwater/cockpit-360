@@ -1678,26 +1678,23 @@ impl CockpitApp {
                                     });
 
                                 ui.add_space(6.0);
+                                let pw_label = secrets::password_checkbox_label(
+                                    secrets::fallback_credentials_present(),
+                                );
                                 match self.draft_transport {
                                     TransportKind::Ssh => {
                                         ui.checkbox(
                                             &mut self.draft_use_native_ssh,
                                             "Use built-in Rust SSH (bypass system ssh)",
                                         );
-                                        ui.checkbox(
-                                            &mut self.draft_remember_password,
-                                            "Remember password (OS keychain)",
-                                        );
+                                        ui.checkbox(&mut self.draft_remember_password, pw_label);
                                     }
                                     TransportKind::WebSocket => {
                                         ui.checkbox(
                                             &mut self.draft_accept_invalid_certs,
                                             "Accept self-signed TLS certs",
                                         );
-                                        ui.checkbox(
-                                            &mut self.draft_remember_password,
-                                            "Remember password (OS keychain)",
-                                        );
+                                        ui.checkbox(&mut self.draft_remember_password, pw_label);
                                     }
                                     TransportKind::Local => {}
                                 }
