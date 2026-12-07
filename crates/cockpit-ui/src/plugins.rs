@@ -6,45 +6,40 @@ use serde_json::Value;
 use crate::model::{DiscoveredPlugin, PluginKind, PluginNavEntry};
 
 const CORE_PACKAGES: &[&str] = &[
-    "system",
-    "storage",
-    "network",
-    "users",
-    "updates",
-    "metrics",
-    "shell",
-    "base1",
-    "static",
+    "system", "storage", "network", "users", "updates", "metrics", "shell", "base1", "static",
     "apps",
 ];
 
 /// Fetches `/manifests.json` from the connected Cockpit host and inspects custom plugins
 /// so Cockpit 360 knows which plugins are PTY apps, external web dashboards, native apps,
 /// or standard HTML/JS Cockpit packages.
-pub async fn discover_host_plugins(client: &CockpitClient) -> Result<Vec<DiscoveredPlugin>, String> {
+pub async fn discover_host_plugins(
+    client: &CockpitClient,
+) -> Result<Vec<DiscoveredPlugin>, String> {
     let mut headers = BTreeMap::new();
     headers.insert("X-Forwarded-Proto".into(), "http".into());
     headers.insert("X-Forwarded-Host".into(), "127.0.0.1".into());
 
-    let manifests: MapLike = match fetch_package_resource(client, "/manifests.json", headers.clone()).await {
-        Ok(resp) if resp.status == 200 => {
-            serde_json::from_slice(&resp.body).unwrap_or_default()
-        }
-        Ok(resp) => {
-            return Err(format!("manifests.json returned HTTP {}", resp.status));
-        }
-        Err(err) => {
-            // Fallback to package names reported in `init`.
-            let mut fallback = HashMap::new();
-            for k in client.server_info().packages.keys() {
-                fallback.insert(k.clone(), Value::Object(Default::default()));
+    let manifests: MapLike =
+        match fetch_package_resource(client, "/manifests.json", headers.clone()).await {
+            Ok(resp) if resp.status == 200 => {
+                serde_json::from_slice(&resp.body).unwrap_or_default()
             }
-            if fallback.is_empty() {
-                return Err(err.to_string());
+            Ok(resp) => {
+                return Err(format!("manifests.json returned HTTP {}", resp.status));
             }
-            fallback
-        }
-    };
+            Err(err) => {
+                // Fallback to package names reported in `init`.
+                let mut fallback = HashMap::new();
+                for k in client.server_info().packages.keys() {
+                    fallback.insert(k.clone(), Value::Object(Default::default()));
+                }
+                if fallback.is_empty() {
+                    return Err(err.to_string());
+                }
+                fallback
+            }
+        };
 
     let mut plugins = Vec::new();
     for (pkg_id, meta) in manifests {
@@ -104,7 +99,8 @@ pub async fn discover_host_plugins(client: &CockpitClient) -> Result<Vec<Discove
                     }
                 } else if html.contains("terminal.js") {
                     let js_req = format!("/{pkg_id}/terminal.js");
-                    if let Ok(js_resp) = fetch_package_resource(client, &js_req, headers.clone()).await
+                    if let Ok(js_resp) =
+                        fetch_package_resource(client, &js_req, headers.clone()).await
                         && js_resp.status == 200
                     {
                         let js = String::from_utf8_lossy(&js_resp.body);
@@ -191,10 +187,7 @@ fn collect_nav_entries(meta: &Value, section: &str, out: &mut Vec<PluginNavEntry
                     format!("{key}.html")
                 }
             });
-        let order = entry
-            .get("order")
-            .and_then(Value::as_i64)
-            .unwrap_or(90) as i32;
+        let order = entry.get("order").and_then(Value::as_i64).unwrap_or(90) as i32;
         if !out.iter().any(|e| e.label == label && e.path == path) {
             out.push(PluginNavEntry { label, path, order });
         }
@@ -318,7 +311,12 @@ pub fn open_url_in_browser(url: &str, prefer_app_window: bool) -> Result<(), Str
     #[cfg(target_os = "linux")]
     {
         if prefer_app_window {
-            for bin in ["google-chrome", "chromium", "chromium-browser", "microsoft-edge"] {
+            for bin in [
+                "google-chrome",
+                "chromium",
+                "chromium-browser",
+                "microsoft-edge",
+            ] {
                 if std::process::Command::new(bin)
                     .arg(format!("--app={trimmed}"))
                     .spawn()
@@ -382,7 +380,8 @@ mod tests {
             Some("https://status.example.com/")
         );
 
-        let link_html = r#"<a class="button" href="https://chat.example.com/chat" target="_blank">Open</a>"#;
+        let link_html =
+            r#"<a class="button" href="https://chat.example.com/chat" target="_blank">Open</a>"#;
         assert_eq!(
             extract_external_url_from_html(link_html).as_deref(),
             Some("https://chat.example.com/chat")

@@ -121,7 +121,9 @@ fn render_terminal_body(
                 for (idx, (label, _)) in SHELL_OPTIONS.iter().enumerate() {
                     ui.selectable_value(&mut active_shell_choice, idx, *label);
                 }
-            });
+            })
+            .response
+            .accessible_name("Terminal shell");
 
             let chosen_shell = SHELL_OPTIONS[active_shell_choice].1.map(str::to_owned);
 
@@ -220,9 +222,9 @@ fn render_terminal_body(
     let sid = session.id;
     let font_size = session.terminal_font_size;
     if let Some(tab) = session.active_terminal_mut() {
-        let (input, resized) = tab
-            .terminal
-            .ui_with_palette(ui, terminal_focused, font_size, palette);
+        let (input, resized) =
+            tab.terminal
+                .ui_with_palette(ui, terminal_focused, font_size, palette);
         let tab_id = tab.id;
         if let Some((c, r)) = resized
             && tab.open

@@ -1,4 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use cockpit_proto::{
@@ -7,6 +10,7 @@ use cockpit_proto::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -47,7 +51,49 @@ const FALLBACK_BRANDING_CSS: &str = r#"
 /// `internal: "packages"`) and relaying `/cockpit/socket` channels over an existing [`CockpitClient`].
 pub struct PluginProxyHandle {
     pub base_url: String,
+    pub token: String,
     task: JoinHandle<()>,
+}
+
+static PROXY_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn generate_proxy_token(port: u16) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = PROXY_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = Sha256::new();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(port.to_le_bytes());
+    hasher.update(seq.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(32);
+    for b in &digest[..16] {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Returns `true` when `path` carries the active `/p/<token>/` session prefix.
+pub fn proxy_request_authorized(path: &str, token: &str) -> bool {
+    !token.is_empty() && path.starts_with(&format!("/p/{token}/"))
+}
+
+/// Returns `true` when `origin` is absent or matches `http://<expected_authority>`.
+pub fn proxy_origin_allowed(origin: Option<&str>, expected_authority: &str) -> bool {
+    let Some(origin) = origin else {
+        return true;
+    };
+    origin.trim() == format!("http://{expected_authority}")
+}
+
+fn strip_proxy_prefix<'a>(path: &'a str, token: &str) -> Option<&'a str> {
+    if !proxy_request_authorized(path, token) {
+        return None;
+    }
+    Some(&path[3 + token.len()..])
 }
 
 impl Drop for PluginProxyHandle {
@@ -86,22 +132,29 @@ pub async fn start_plugin_proxy(client: CockpitClient) -> Result<PluginProxyHand
     let addr = listener
         .local_addr()
         .map_err(|e| format!("failed to read plugin proxy address: {e}"))?;
-    let base_url = format!("http://{addr}");
+    let token = generate_proxy_token(addr.port());
+    let base_url = format!("http://{addr}/p/{token}");
     let host_header = addr.to_string();
+    let handle_token = token.clone();
 
     let task = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let c = client.clone();
             let hh = host_header.clone();
+            let tok = token.clone();
             tokio::spawn(async move {
-                if let Err(err) = serve_proxy_socket_or_http(stream, c, hh).await {
+                if let Err(err) = serve_proxy_socket_or_http(stream, c, hh, tok).await {
                     warn!(%err, "plugin proxy error");
                 }
             });
         }
     });
 
-    Ok(PluginProxyHandle { base_url, task })
+    Ok(PluginProxyHandle {
+        base_url,
+        token: handle_token,
+        task,
+    })
 }
 
 /// Peeks the HTTP request line/headers before deciding between WebSocket upgrade and static HTTP fetch.
@@ -109,9 +162,13 @@ pub async fn serve_proxy_socket_or_http(
     stream: TcpStream,
     client: CockpitClient,
     host_header: String,
+    token: String,
 ) -> Result<(), String> {
     let mut peek_buf = vec![0u8; 8192];
-    let n = stream.peek(&mut peek_buf).await.map_err(|e| e.to_string())?;
+    let n = stream
+        .peek(&mut peek_buf)
+        .await
+        .map_err(|e| e.to_string())?;
     if n == 0 {
         return Ok(());
     }
@@ -122,6 +179,7 @@ pub async fn serve_proxy_socket_or_http(
     let path_only = raw_target.split('?').next().unwrap_or("/").to_owned();
 
     let mut is_ws_upgrade = false;
+    let mut origin: Option<String> = None;
     let mut req_headers = BTreeMap::new();
     for line in lines {
         if line.is_empty() {
@@ -133,7 +191,9 @@ pub async fn serve_proxy_socket_or_http(
             if key.eq_ignore_ascii_case("upgrade") && val.eq_ignore_ascii_case("websocket") {
                 is_ws_upgrade = true;
             }
-            if key.eq_ignore_ascii_case("accept-language") {
+            if key.eq_ignore_ascii_case("origin") {
+                origin = Some(val.to_owned());
+            } else if key.eq_ignore_ascii_case("accept-language") {
                 req_headers.insert("Accept-Language".to_owned(), val.to_owned());
             } else if key.eq_ignore_ascii_case("accept-encoding") {
                 req_headers.insert("Accept-Encoding".to_owned(), val.to_owned());
@@ -143,21 +203,29 @@ pub async fn serve_proxy_socket_or_http(
         }
     }
 
-    if is_ws_upgrade && path_only.ends_with("/socket") {
-        relay_plugin_websocket(stream, client).await
+    let Some(inner_path) = strip_proxy_prefix(&path_only, &token) else {
+        if is_ws_upgrade {
+            drop(stream);
+            return Ok(());
+        }
+        return reject_forbidden_http(stream).await;
+    };
+
+    if is_ws_upgrade && inner_path.ends_with("/socket") {
+        if !proxy_origin_allowed(origin.as_deref(), &host_header) {
+            drop(stream);
+            return Ok(());
+        }
+        relay_plugin_websocket(stream, client, host_header).await
     } else {
-        serve_package_http(stream, client, &path_only, req_headers, &host_header).await
+        if !proxy_origin_allowed(origin.as_deref(), &host_header) {
+            return reject_forbidden_http(stream).await;
+        }
+        serve_package_http(stream, client, inner_path, req_headers, &host_header).await
     }
 }
 
-async fn serve_package_http(
-    mut stream: TcpStream,
-    client: CockpitClient,
-    path_only: &str,
-    mut headers: BTreeMap<String, String>,
-    host_header: &str,
-) -> Result<(), String> {
-    // Consume the HTTP request head.
+async fn consume_http_request_head(stream: &mut TcpStream) -> Result<bool, String> {
     let mut req_buf = vec![0u8; 8192];
     let mut total = 0usize;
     loop {
@@ -169,12 +237,39 @@ async fn serve_package_http(
             .await
             .map_err(|e| e.to_string())?;
         if n == 0 {
-            return Ok(());
+            return Ok(false);
         }
         total += n;
         if req_buf[..total].windows(4).any(|w| w == b"\r\n\r\n") {
             break;
         }
+    }
+    Ok(true)
+}
+
+async fn reject_forbidden_http(mut stream: TcpStream) -> Result<(), String> {
+    if !consume_http_request_head(&mut stream).await? {
+        return Ok(());
+    }
+    write_http_response(
+        &mut stream,
+        403,
+        "Forbidden",
+        "text/plain; charset=utf-8",
+        b"Forbidden",
+    )
+    .await
+}
+
+async fn serve_package_http(
+    mut stream: TcpStream,
+    client: CockpitClient,
+    path_only: &str,
+    mut headers: BTreeMap<String, String>,
+    host_header: &str,
+) -> Result<(), String> {
+    if !consume_http_request_head(&mut stream).await? {
+        return Ok(());
     }
 
     let pkg_path = normalize_package_path(path_only);
@@ -217,7 +312,6 @@ async fn serve_package_http(
             for (k, v) in &resp.headers {
                 if !k.eq_ignore_ascii_case("content-length")
                     && !k.eq_ignore_ascii_case("connection")
-                    && !k.eq_ignore_ascii_case("x-frame-options")
                 {
                     out.push_str(&format!("{k}: {v}\r\n"));
                 }
@@ -286,8 +380,20 @@ fn guess_content_type(name: &str) -> &'static str {
     }
 }
 
-async fn relay_plugin_websocket(stream: TcpStream, client: CockpitClient) -> Result<(), String> {
+async fn relay_plugin_websocket(
+    stream: TcpStream,
+    client: CockpitClient,
+    expected_authority: String,
+) -> Result<(), String> {
     let ws = accept_hdr_async(stream, |req: &Request, mut resp: Response| {
+        let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
+        if !proxy_origin_allowed(origin, &expected_authority) {
+            return Err(
+                tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
+                    "Forbidden Origin".into(),
+                )),
+            );
+        }
         if req.headers().get("sec-websocket-protocol").is_some() {
             resp.headers_mut()
                 .insert("sec-websocket-protocol", "cockpit1".parse().unwrap());
@@ -323,9 +429,7 @@ async fn relay_plugin_websocket(stream: TcpStream, client: CockpitClient) -> Res
         ..Default::default()
     });
     if let Ok(bytes) = init.to_json_bytes() {
-        let _ = out_tx
-            .send(cockpit_proto::Frame::control(bytes))
-            .await;
+        let _ = out_tx.send(cockpit_proto::Frame::control(bytes)).await;
     }
 
     let writer = tokio::spawn(async move {
@@ -370,7 +474,10 @@ async fn relay_plugin_websocket(stream: TcpStream, client: CockpitClient) -> Res
             };
             match ctrl {
                 ControlMessage::Init(_) => {}
-                ControlMessage::Ping { channel: None, extra } => {
+                ControlMessage::Ping {
+                    channel: None,
+                    extra,
+                } => {
                     if let Ok(b) = (ControlMessage::Pong {
                         channel: None,
                         extra,
@@ -599,8 +706,8 @@ pub fn run_webview_window(title: &str, url: &str) -> Result<(), String> {
             }
         }
 
-        let event_loop = EventLoop::new()
-            .map_err(|e| format!("failed to create winit event loop: {e}"))?;
+        let event_loop =
+            EventLoop::new().map_err(|e| format!("failed to create winit event loop: {e}"))?;
         let mut app = WebViewApp {
             title: window_title,
             url: target_url,

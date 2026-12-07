@@ -234,29 +234,24 @@ fn spec_to_palette(theme_id: ThemeId, text_scale: f32, s: ThemeSpec) -> CockpitP
     let accent_alpha = if mode == ThemeMode::Dark { 38 } else { 30 };
     let masthead_bg = rgb(s.masthead_bg);
 
-    let (
-        masthead_text,
-        masthead_muted,
-        masthead_surface,
-        masthead_surface_hover,
-        masthead_border,
-    ) = if s.dark_masthead_override {
-        (
-            Color32::from_rgb(245, 247, 248),
-            Color32::from_rgb(175, 185, 192),
-            Color32::from_rgb(31, 41, 45),
-            Color32::from_rgb(44, 54, 60),
-            Color32::from_rgb(76, 90, 98),
-        )
-    } else {
-        (
-            rgb(s.text_primary),
-            rgb(s.text_secondary),
-            rgb(s.card_bg),
-            rgb(s.card_elevated),
-            rgb(s.border_strong),
-        )
-    };
+    let (masthead_text, masthead_muted, masthead_surface, masthead_surface_hover, masthead_border) =
+        if s.dark_masthead_override {
+            (
+                Color32::from_rgb(245, 247, 248),
+                Color32::from_rgb(175, 185, 192),
+                Color32::from_rgb(31, 41, 45),
+                Color32::from_rgb(44, 54, 60),
+                Color32::from_rgb(76, 90, 98),
+            )
+        } else {
+            (
+                rgb(s.text_primary),
+                rgb(s.text_secondary),
+                rgb(s.card_bg),
+                rgb(s.card_elevated),
+                rgb(s.border_strong),
+            )
+        };
 
     CockpitPalette {
         theme_id,
@@ -277,7 +272,12 @@ fn spec_to_palette(theme_id: ThemeId, text_scale: f32, s: ThemeSpec) -> CockpitP
         border_strong: rgb(s.border_strong),
         accent,
         accent_hover: rgb(s.accent_hover),
-        accent_tint: Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), accent_alpha),
+        accent_tint: Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            accent_alpha,
+        ),
         accent_fg: rgb(s.accent_fg),
         info: rgb(s.info),
         success: rgb(s.success),

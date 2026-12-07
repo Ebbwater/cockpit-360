@@ -128,7 +128,11 @@ impl SuperuserController {
             return None;
         }
         Some(SuperuserPrompt {
-            message: args.first().and_then(Value::as_str).unwrap_or("").to_owned(),
+            message: args
+                .first()
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
             prompt: args.get(1).and_then(Value::as_str).unwrap_or("").to_owned(),
             default_value: args.get(2).and_then(Value::as_str).unwrap_or("").to_owned(),
             echo: args.get(3).and_then(Value::as_bool).unwrap_or(false),

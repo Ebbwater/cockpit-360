@@ -48,11 +48,7 @@ impl StreamOpenOptions {
     }
 
     /// Creates options to spawn an interactive PTY shell/command.
-    pub fn pty(
-        args: impl IntoIterator<Item = impl Into<String>>,
-        rows: u16,
-        cols: u16,
-    ) -> Self {
+    pub fn pty(args: impl IntoIterator<Item = impl Into<String>>, rows: u16, cols: u16) -> Self {
         Self {
             spawn: args.into_iter().map(Into::into).collect(),
             pty: true,

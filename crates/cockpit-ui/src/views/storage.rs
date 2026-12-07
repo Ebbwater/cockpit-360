@@ -3,9 +3,8 @@ use egui::{Grid, RichText, ScrollArea, Ui};
 use crate::model::{ConfirmAction, HostSessionState, StorageSubTab, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
-    SplitConfig, badge_chip, cockpit_card, danger_button, format_bytes, format_rate,
-    hscroll_table, kv_row, page_header, primary_button, responsive_split, segmented_bar,
-    status_pill,
+    SplitConfig, badge_chip, cockpit_card, danger_button, format_bytes, format_rate, hscroll_table,
+    kv_row, page_header, primary_button, responsive_split, segmented_bar, status_pill,
 };
 
 pub struct StorageNavAction {
@@ -44,7 +43,10 @@ pub fn render_storage(
         .iter()
         .filter(|m| m.source.starts_with('/'))
         .fold((0u64, 0u64), |(tc, tu), m| {
-            (tc.saturating_add(m.total_bytes), tu.saturating_add(m.used_bytes))
+            (
+                tc.saturating_add(m.total_bytes),
+                tu.saturating_add(m.used_bytes),
+            )
         });
 
     ui.horizontal_wrapped(|ui| {
@@ -350,12 +352,14 @@ pub fn render_storage(
                                         egui::TextEdit::singleline(&mut session.mount_target_input)
                                             .desired_width(180.0)
                                             .hint_text("/mnt/data"),
-                                    );
+                                    )
+                                    .accessible_name("Mountpoint path");
                                     ui.add(
                                         egui::TextEdit::singleline(&mut session.mount_options_input)
                                             .desired_width(120.0)
                                             .hint_text("options (opt)"),
-                                    );
+                                    )
+                                    .accessible_name("Mount options");
                                     if primary_button(ui, palette, "Mount Device").clicked() {
                                         cmds.push(UiCommand::MountDevice {
                                             session_id: session.id,
@@ -490,17 +494,20 @@ pub fn render_storage(
                                 egui::TextEdit::singleline(&mut session.mount_source_input)
                                     .desired_width(180.0)
                                     .hint_text("/dev/sdb1 or UUID=..."),
-                            );
+                            )
+                            .accessible_name("Mount source device or UUID");
                             ui.add(
                                 egui::TextEdit::singleline(&mut session.mount_target_input)
                                     .desired_width(180.0)
                                     .hint_text("/mnt/data"),
-                            );
+                            )
+                            .accessible_name("Mountpoint target");
                             ui.add(
                                 egui::TextEdit::singleline(&mut session.mount_options_input)
                                     .desired_width(130.0)
                                     .hint_text("options (e.g. defaults,ro)"),
-                            );
+                            )
+                            .accessible_name("Mount options");
                             let ready = !session.mount_source_input.trim().is_empty()
                                 && session.mount_target_input.trim().starts_with('/');
                             ui.add_enabled_ui(ready, |ui| {

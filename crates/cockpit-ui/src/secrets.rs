@@ -33,6 +33,27 @@ fn keychain_disabled() -> bool {
     std::env::var_os("COCKPIT360_DISABLE_KEYCHAIN").is_some()
 }
 
+/// Returns the checkbox label matching whether credentials are stored in the local fallback file.
+pub fn password_checkbox_label(using_fallback: bool) -> &'static str {
+    if using_fallback {
+        "Remember password (local file, see privacy policy)"
+    } else {
+        "Remember password (OS keychain)"
+    }
+}
+
+/// Returns `true` when the Linux plaintext-equivalent fallback credentials file exists on disk.
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+pub fn fallback_credentials_present() -> bool {
+    fallback_secrets_path().is_some_and(|p| p.is_file())
+}
+
+/// Returns `false` on platforms that do not use the Linux fallback credentials file.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn fallback_credentials_present() -> bool {
+    false
+}
+
 #[cfg(target_os = "macos")]
 fn store_password_inner(account: &str, password: &str) -> Result<(), String> {
     use std::io::Write;
@@ -197,7 +218,10 @@ mod win_cred {
         if ok != 0 {
             Ok(())
         } else {
-            Err(format!("CredWriteW failed: {}", std::io::Error::last_os_error()))
+            Err(format!(
+                "CredWriteW failed: {}",
+                std::io::Error::last_os_error()
+            ))
         }
     }
 
@@ -254,6 +278,10 @@ fn store_password_inner(account: &str, password: &str) -> Result<(), String> {
         return Ok(());
     }
     if let Some(path) = fallback_secrets_path() {
+        tracing::warn!(
+            path = %path.display(),
+            "secret-tool unavailable; storing password in local hex-encoded credentials file (mode 0600)"
+        );
         store_fallback_file(&path, account, password)?;
     }
     Ok(())
@@ -422,5 +450,17 @@ mod tests {
         delete_fallback_file(&path, "ws:wss://host:9090").unwrap();
         assert_eq!(load_fallback_file(&path, "ws:wss://host:9090"), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn password_checkbox_label_names_fallback_store() {
+        let normal = password_checkbox_label(false);
+        let fallback = password_checkbox_label(true);
+        assert_eq!(normal, "Remember password (OS keychain)");
+        assert_eq!(
+            fallback,
+            "Remember password (local file, see privacy policy)"
+        );
+        assert!(!fallback.contains("keychain"));
     }
 }

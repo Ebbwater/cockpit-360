@@ -1,6 +1,7 @@
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use cockpit_ui::webview::{proxy_origin_allowed, proxy_request_authorized};
 use cockpit_ui::{CockpitApp, parse_target_uri};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -13,7 +14,11 @@ fn connection_manager_renders_headless() {
 
     harness.run();
     assert!(harness.query_by_label("Cockpit 360").is_some());
-    assert!(harness.query_by_label("Connect to Linux Cockpit Host").is_some());
+    assert!(
+        harness
+            .query_by_label("Connect to Linux Cockpit Host")
+            .is_some()
+    );
     assert!(harness.query_by_label("SSH Tunnel").is_some());
     assert!(harness.query_by_label("WebSocket").is_some());
     assert!(harness.query_by_label("Tailscale Hosts").is_some());
@@ -34,8 +39,25 @@ fn app_update_modal_opens_from_masthead() {
     let ver_btn = format!("v{}", env!("CARGO_PKG_VERSION"));
     harness.get_by_label(&ver_btn).click();
     harness.run_steps(2);
-    assert!(harness.query_by_label("Cockpit 360 Updates").is_some());
-    assert!(harness.query_by_label("Releases Page").is_some());
+    assert!(harness.query_by_label("Version & Build").is_some());
+    #[cfg(not(feature = "store"))]
+    {
+        assert!(harness.query_by_label("Cockpit 360 Updates").is_some());
+        assert!(harness.query_by_label("Releases Page").is_some());
+    }
+    #[cfg(feature = "store")]
+    {
+        assert!(
+            harness
+                .query_all_by_label("Microsoft Store (MSIX)")
+                .next()
+                .is_some()
+        );
+        assert!(harness.query_by_label("Microsoft Store Updates").is_some());
+        assert!(harness.query_by_label("Cockpit 360 Updates").is_none());
+        assert!(harness.query_by_label("Releases Page").is_none());
+        assert!(harness.query_by_label("Check Now").is_none());
+    }
 }
 
 #[test]
@@ -108,7 +130,11 @@ fn local_bridge_session_populates_overview_and_systemd_views() {
 
     harness.get_by_label("Files").click();
     harness.run_steps(2);
-    assert!(harness.query_by_label("Remote Files (fsread1 / fswatch1 / fsreplace1)").is_some());
+    assert!(
+        harness
+            .query_by_label("Remote Files (fsread1 / fswatch1 / fsreplace1)")
+            .is_some()
+    );
 
     harness.get_by_label("Plugins").click();
     harness.run_steps(2);
@@ -181,8 +207,7 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
     async fn http_get(addr: &str, path: &str) -> Vec<u8> {
         let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
         tcp.write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
+            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
         )
         .await
         .unwrap();
@@ -216,9 +241,32 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
             .await
             .expect("start plugin proxy");
 
+        let addr = proxy
+            .base_url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let prefix = format!("/p/{}", proxy.token);
+        assert_eq!(proxy.base_url, format!("http://{addr}{prefix}"));
+
+        // 0. Reject unprefixed HTTP and WebSocket requests without the session token.
+        let unauth_raw = http_get(addr, "/manifests.json").await;
+        let unauth_resp = String::from_utf8_lossy(&unauth_raw);
+        assert!(
+            unauth_resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for unprefixed request, got: {unauth_resp}"
+        );
+        assert!(
+            connect_ws(WsConfig::new(format!("ws://{addr}/cockpit/socket")))
+                .await
+                .is_err(),
+            "expected unprefixed WebSocket upgrade to fail"
+        );
+
         // 1. Fetch /manifests.json over HTTP from the loopback proxy (`http-stream1`).
-        let addr = proxy.base_url.strip_prefix("http://").unwrap();
-        let manifests_raw = http_get(addr, "/manifests.json").await;
+        let manifests_raw = http_get(addr, &format!("{prefix}/manifests.json")).await;
         let manifests_resp = String::from_utf8_lossy(&manifests_raw);
         assert!(
             manifests_resp.starts_with("HTTP/1.1 200 OK"),
@@ -230,7 +278,11 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
         );
 
         // 2. Verify `/cockpit/@localhost/<pkg>/...` prefix normalization + package HTTP stream.
-        let pkg_raw = http_get(addr, "/cockpit/@localhost/system/index.html").await;
+        let pkg_raw = http_get(
+            addr,
+            &format!("{prefix}/cockpit/@localhost/system/index.html"),
+        )
+        .await;
         let pkg_resp = String::from_utf8_lossy(&pkg_raw);
         assert!(
             pkg_resp.starts_with("HTTP/1.1 200 OK"),
@@ -239,15 +291,15 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
         );
 
         // 3. Verify `/cockpit/static/branding.css` serves branding CSS.
-        let css_raw = http_get(addr, "/cockpit/static/branding.css").await;
+        let css_raw = http_get(addr, &format!("{prefix}/cockpit/static/branding.css")).await;
         let css_resp = String::from_utf8_lossy(&css_raw);
         assert!(
             css_resp.starts_with("HTTP/1.1 200 OK"),
             "expected branding CSS 200 OK, got: {css_resp}"
         );
 
-        // 4. Connect over WebSocket `/cockpit/socket` to the same loopback proxy!
-        let ws_session = connect_ws(WsConfig::new(format!("ws://{addr}/cockpit/socket")))
+        // 4. Connect over WebSocket `/p/<token>/cockpit/socket` to the same loopback proxy!
+        let ws_session = connect_ws(WsConfig::new(format!("ws://{addr}{prefix}/cockpit/socket")))
             .await
             .expect("connect_ws to PluginProxy");
         let ws_client =
@@ -291,6 +343,31 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
 }
 
 #[test]
+fn plugin_proxy_rejects_foreign_origin_and_missing_token() {
+    assert!(proxy_request_authorized(
+        "/p/tok123/cockpit/base1/package.js",
+        "tok123"
+    ));
+    assert!(!proxy_request_authorized(
+        "/cockpit/base1/package.js",
+        "tok123"
+    ));
+    assert!(!proxy_request_authorized(
+        "/p/wrong/cockpit/base1/package.js",
+        "tok123"
+    ));
+    assert!(proxy_origin_allowed(None, "127.0.0.1:43210"));
+    assert!(proxy_origin_allowed(
+        Some("http://127.0.0.1:43210"),
+        "127.0.0.1:43210"
+    ));
+    assert!(!proxy_origin_allowed(
+        Some("http://evil.test"),
+        "127.0.0.1:43210"
+    ));
+}
+
+#[test]
 fn connect_modal_resizes_and_repositions_dynamically_with_viewport() {
     let mut harness = Harness::builder()
         .with_size(egui::Vec2::new(1200.0, 800.0))
@@ -304,7 +381,10 @@ fn connect_modal_resizes_and_repositions_dynamically_with_viewport() {
         new_conn.max.x < saved.min.x,
         "expected wide modal panes side-by-side: new_conn={new_conn:?}, saved={saved:?}"
     );
-    assert!(saved.max.x <= 1200.0, "saved pane overflowed viewport: {saved:?}");
+    assert!(
+        saved.max.x <= 1200.0,
+        "saved pane overflowed viewport: {saved:?}"
+    );
 
     // Drag the splitter handle to the right to widen the left pane.
     let splitter_x = saved.min.x - 5.0;
@@ -375,9 +455,7 @@ fn responsive_split_module_views_adapt_on_resize() {
     let mut loaded = false;
     while start.elapsed() < Duration::from_secs(25) {
         harness.run_steps(1);
-        if harness.query_by_label("Health").is_some()
-            && harness.query_by_label("Usage").is_some()
-        {
+        if harness.query_by_label("Health").is_some() && harness.query_by_label("Usage").is_some() {
             loaded = true;
             break;
         }
@@ -714,7 +792,11 @@ fn settings_panel_switches_themes_text_size_app_scale_and_updates() {
     harness.get_by_label("Workspace").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("Show navigation sidebar").is_some());
-    assert!(harness.query_by_label("Reset Appearance to Defaults").is_some());
+    assert!(
+        harness
+            .query_by_label("Reset Appearance to Defaults")
+            .is_some()
+    );
     harness.get_by_label("Reset Appearance to Defaults").click();
     harness.run_steps(3);
     assert!((harness.ctx.zoom_factor() - 1.0).abs() < 0.01);
@@ -725,13 +807,26 @@ fn settings_panel_switches_themes_text_size_app_scale_and_updates() {
             .is_some()
     );
 
-    // Version & Updates tab
-    harness.get_by_label("Version & Updates").click();
-    harness.run_steps(2);
-    assert!(harness.query_by_label("Version & Build").is_some());
-    assert!(harness.query_by_label("Cockpit 360 Updates").is_some());
-    assert!(harness.query_by_label("Copy Version Info").is_some());
-    assert!(harness.query_by_label("Releases Page").is_some());
+    // Version & Updates / Version tab
+    #[cfg(feature = "store")]
+    {
+        harness.get_by_label("Version").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Version & Build").is_some());
+        assert!(harness.query_by_label("Microsoft Store Updates").is_some());
+        assert!(harness.query_by_label("Copy Version Info").is_some());
+        assert!(harness.query_by_label("Cockpit 360 Updates").is_none());
+        assert!(harness.query_by_label("Releases Page").is_none());
+    }
+    #[cfg(not(feature = "store"))]
+    {
+        harness.get_by_label("Version & Updates").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Version & Build").is_some());
+        assert!(harness.query_by_label("Cockpit 360 Updates").is_some());
+        assert!(harness.query_by_label("Copy Version Info").is_some());
+        assert!(harness.query_by_label("Releases Page").is_some());
+    }
 
     harness.get_by_label("Done").click();
     harness.run_steps(2);
@@ -748,9 +843,17 @@ fn settings_accessible_on_compact_window_and_via_quick_jump() {
     harness.get_by_label("Search (Ctrl+K)").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("Quick Jump (Ctrl+K)").is_some());
-    harness
-        .get_by_label("[App] Open Settings (Themes, Scale & Updates)")
-        .click();
+    #[cfg(feature = "store")]
+    let settings_label = "[App] Open Settings (Themes, Scale & Version)";
+    #[cfg(not(feature = "store"))]
+    let settings_label = "[App] Open Settings (Themes, Scale & Updates)";
+    #[cfg(feature = "store")]
+    assert!(
+        harness
+            .query_by_label("[App] Check for Cockpit 360 Updates")
+            .is_none()
+    );
+    harness.get_by_label(settings_label).click();
     harness.run_steps(2);
 
     let settings_rect = harness.get_by_label("Cockpit 360 Settings").rect();
@@ -758,4 +861,104 @@ fn settings_accessible_on_compact_window_and_via_quick_jump() {
         settings_rect.max.x <= 580.0 && settings_rect.max.y <= 440.0,
         "expected Settings modal constrained within 580x440 viewport: {settings_rect:?}"
     );
+}
+
+#[test]
+fn firewall_delete_row_click_opens_confirmation_dialog() {
+    use cockpit_ui::model::{
+        ConnectionPhase, FirewallRule, FirewallStatus, HostSessionState, NetworkSubTab, ViewTab,
+    };
+    use cockpit_ui::profiles::ConnectionProfile;
+
+    let mut app = CockpitApp::new_isolated_fixture();
+    let profile = ConnectionProfile::new_ssh("fw-host", "ops@fw-host", Some(22));
+    let mut session = HostSessionState::new(1, profile, ViewTab::Network, None);
+    session.phase = ConnectionPhase::Connected;
+    session.network_subtab = NetworkSubTab::Firewall;
+    session.firewall = FirewallStatus {
+        backend: "ufw".to_owned(),
+        active: Some(true),
+        summary: "Status: active".to_owned(),
+        rules: vec![FirewallRule {
+            id: "1".to_owned(),
+            target: "22/tcp".to_owned(),
+            action: "ALLOW IN".to_owned(),
+            source: "Anywhere".to_owned(),
+            raw: "22/tcp ALLOW Anywhere".to_owned(),
+        }],
+    };
+    app.set_fixture_session(session);
+
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1200.0, 800.0))
+        .build_eframe(move |_| app);
+
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("Confirm Delete Firewall Rule")
+            .is_none()
+    );
+    harness.get_by_label("Delete").click();
+    harness.run_steps(2);
+
+    assert!(
+        harness
+            .query_by_label("Confirm Delete Firewall Rule")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("drop your current SSH")
+            .next()
+            .is_some()
+    );
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("Confirm Delete Firewall Rule")
+            .is_none()
+    );
+}
+
+#[cfg(feature = "store")]
+#[test]
+fn store_build_renders_no_updater_controls() {
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1200.0, 800.0))
+        .build_eframe(|_| CockpitApp::new_without_restore(None));
+
+    harness.run_steps(2);
+    harness.get_by_label("Search (Ctrl+K)").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("[App] Check for Cockpit 360 Updates")
+            .is_none()
+    );
+    harness
+        .get_by_label("[App] Open Settings (Themes, Scale & Version)")
+        .click();
+    harness.run_steps(2);
+
+    assert!(harness.query_by_label("Version").is_some());
+    harness.get_by_label("Version").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Version & Build").is_some());
+    assert!(
+        harness
+            .query_all_by_label("Microsoft Store (MSIX)")
+            .next()
+            .is_some()
+    );
+    assert!(harness.query_by_label("Microsoft Store Updates").is_some());
+    assert!(
+        harness
+            .query_all_by_label_contains("Check for updates")
+            .next()
+            .is_none()
+    );
+    assert!(harness.query_by_label("Releases Page").is_none());
+    assert!(harness.query_by_label("Check Now").is_none());
 }

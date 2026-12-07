@@ -200,9 +200,10 @@ mod tests {
 
     #[test]
     fn parses_wss_uri_with_insecure_flag_and_view() {
-        let parsed =
-            parse_target_uri("wss://admin@cockpit.example:9090?accept_invalid_certs=true&view=logs")
-                .unwrap();
+        let parsed = parse_target_uri(
+            "wss://admin@cockpit.example:9090?accept_invalid_certs=true&view=logs",
+        )
+        .unwrap();
         assert_eq!(parsed.profile.transport, TransportKind::WebSocket);
         assert_eq!(parsed.profile.ws_url, "wss://cockpit.example:9090");
         assert_eq!(parsed.profile.ws_username, "admin");

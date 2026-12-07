@@ -6,6 +6,7 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/cockpit360.ico");
+    println!("cargo:rerun-if-env-changed=COCKPIT_REQUIRE_VERSIONINFO");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -32,6 +33,11 @@ fn main() {
     }
 
     if let Err(err) = res.compile() {
+        if env::var("COCKPIT_REQUIRE_VERSIONINFO").as_deref() == Ok("1") {
+            panic!(
+                "cockpit-ui build.rs: winresource failed while COCKPIT_REQUIRE_VERSIONINFO=1: {err}"
+            );
+        }
         println!("cargo:warning=cockpit-ui build.rs: winresource failed: {err}");
     }
 }

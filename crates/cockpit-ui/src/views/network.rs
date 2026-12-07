@@ -1,12 +1,50 @@
 use egui::{Grid, RichText, ScrollArea, Ui};
 
-use crate::model::{HostSessionState, NetworkSubTab, UiCommand};
+use crate::model::{ConfirmAction, HostSessionState, NetworkSubTab, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
 use crate::widgets::{
     ChartSeries, SplitConfig, badge_chip, cockpit_card, danger_button, format_bytes, format_rate,
     hscroll_table, kv_row, page_header, primary_button, responsive_split, status_pill,
     time_series_chart,
 };
+
+pub(crate) fn firewall_delete_request(
+    session_id: u64,
+    backend: &str,
+    rule_id: String,
+) -> ConfirmAction {
+    ConfirmAction::DeleteFirewallRule {
+        session_id,
+        backend: backend.to_owned(),
+        rule_id,
+    }
+}
+
+pub(crate) fn firewall_add_request(
+    session_id: u64,
+    backend: &str,
+    spec: String,
+    allow: bool,
+) -> ConfirmAction {
+    ConfirmAction::AddFirewallRule {
+        session_id,
+        backend: backend.to_owned(),
+        spec,
+        allow,
+    }
+}
+
+pub(crate) fn firewall_toggle_request(
+    session_id: u64,
+    backend: &str,
+    enabled: bool,
+) -> ConfirmAction {
+    ConfirmAction::ToggleFirewall {
+        session_id,
+        backend: backend.to_owned(),
+        enabled,
+    }
+}
 
 pub fn render_network(
     ui: &mut Ui,
@@ -384,33 +422,36 @@ pub fn render_network(
                                             .spacing([10.0, 5.0])
                                             .show(ui, |ui| {
                                                 if session.net_edit_manual {
-                                                    ui.label("IPv4 CIDR:");
+                                                    let addr_lbl = ui.label("IPv4 CIDR:");
                                                     ui.add(
                                                         egui::TextEdit::singleline(
                                                             &mut session.net_edit_addr,
                                                         )
                                                         .desired_width(180.0)
                                                         .hint_text("192.168.1.50/24"),
-                                                    );
+                                                    )
+                                                    .labelled_by(addr_lbl.id);
                                                     ui.end_row();
-                                                    ui.label("Gateway:");
+                                                    let gw_lbl = ui.label("Gateway:");
                                                     ui.add(
                                                         egui::TextEdit::singleline(
                                                             &mut session.net_edit_gateway,
                                                         )
                                                         .desired_width(180.0)
                                                         .hint_text("192.168.1.1"),
-                                                    );
+                                                    )
+                                                    .labelled_by(gw_lbl.id);
                                                     ui.end_row();
                                                 }
-                                                ui.label("DNS Servers:");
+                                                let dns_lbl = ui.label("DNS Servers:");
                                                 ui.add(
                                                     egui::TextEdit::singleline(
                                                         &mut session.net_edit_dns,
                                                     )
                                                     .desired_width(180.0)
                                                     .hint_text("1.1.1.1, 8.8.8.8"),
-                                                );
+                                                )
+                                                .labelled_by(dns_lbl.id);
                                                 ui.end_row();
                                             });
                                         ui.add_space(6.0);
@@ -542,18 +583,18 @@ pub fn render_network(
                                         egui::TextEdit::singleline(&mut session.fw_rule_spec)
                                             .desired_width(180.0)
                                             .hint_text("22/tcp, 8080/tcp, or ssh"),
-                                    );
+                                    )
+                                    .accessible_name("Firewall rule specification");
                                     let can_add = !session.fw_rule_spec.trim().is_empty();
                                     ui.add_enabled_ui(can_add, |ui| {
                                         if primary_button(ui, palette, "Add Rule").clicked() {
                                             let spec = session.fw_rule_spec.trim().to_owned();
-                                            session.fw_rule_spec.clear();
-                                            cmds.push(UiCommand::FirewallAddRule {
-                                                session_id: session.id,
-                                                backend: session.firewall.backend.clone(),
+                                            session.pending_confirm = Some(firewall_add_request(
+                                                session.id,
+                                                &session.firewall.backend,
                                                 spec,
-                                                allow: session.fw_rule_allow,
-                                            });
+                                                session.fw_rule_allow,
+                                            ));
                                         }
                                     });
                                 });
@@ -588,11 +629,12 @@ pub fn render_network(
                                                 badge_chip(ui, palette, &rule.action, tone);
                                                 ui.label(&rule.source);
                                                 if danger_button(ui, palette, "Delete").clicked() {
-                                                    cmds.push(UiCommand::FirewallDeleteRule {
-                                                        session_id: session.id,
-                                                        backend: session.firewall.backend.clone(),
-                                                        rule_id: rule.id.clone(),
-                                                    });
+                                                    session.pending_confirm =
+                                                        Some(firewall_delete_request(
+                                                            session.id,
+                                                            &session.firewall.backend,
+                                                            rule.id.clone(),
+                                                        ));
                                                 }
                                                 ui.end_row();
                                             }
@@ -609,16 +651,17 @@ pub fn render_network(
                                         .code_editor()
                                         .desired_width(f32::INFINITY)
                                         .desired_rows(8),
-                                );
+                                )
+                                .accessible_name("Firewall status output");
                             }
                         },
                     );
                     if let Some(enabled) = toggle_firewall {
-                        cmds.push(UiCommand::FirewallSetEnabled {
-                            session_id: session.id,
-                            backend: session.firewall.backend.clone(),
+                        session.pending_confirm = Some(firewall_toggle_request(
+                            session.id,
+                            &session.firewall.backend,
                             enabled,
-                        });
+                        ));
                     }
                 }
                 NetworkSubTab::Logs => {
@@ -652,4 +695,50 @@ pub fn render_network(
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firewall_delete_requires_confirmation() {
+        let action = firewall_delete_request(7, "ufw", "22".into());
+        match action {
+            ConfirmAction::DeleteFirewallRule {
+                session_id,
+                backend,
+                rule_id,
+            } => {
+                assert_eq!(session_id, 7);
+                assert_eq!(backend, "ufw");
+                assert_eq!(rule_id, "22");
+            }
+            other => panic!("expected a confirmation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn firewall_add_and_toggle_require_confirmation() {
+        let add = firewall_add_request(3, "firewalld", "22/tcp".into(), false);
+        assert!(matches!(
+            add,
+            ConfirmAction::AddFirewallRule {
+                session_id: 3,
+                ref backend,
+                ref spec,
+                allow: false,
+            } if backend == "firewalld" && spec == "22/tcp"
+        ));
+
+        let toggle = firewall_toggle_request(3, "ufw", false);
+        assert!(matches!(
+            toggle,
+            ConfirmAction::ToggleFirewall {
+                session_id: 3,
+                ref backend,
+                enabled: false,
+            } if backend == "ufw"
+        ));
+    }
 }

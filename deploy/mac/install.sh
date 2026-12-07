@@ -63,15 +63,17 @@ ARCHIVE="$WORK_DIR/$ASSET"
 SHA_FILE="$WORK_DIR/$ASSET.sha256"
 
 echo "==> Downloading Cockpit 360 from $URL"
-curl -fsSL --retry 3 "$URL" -o "$ARCHIVE"
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$URL" -o "$ARCHIVE"
 
-if curl -fsSL "${URL}.sha256" -o "$SHA_FILE" 2>/dev/null; then
-  echo "==> Verifying SHA-256 checksum"
-  (
-    cd "$WORK_DIR"
-    shasum -a 256 -c "$SHA_FILE"
-  )
+echo "==> Downloading and verifying SHA-256 checksum"
+if ! curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 "${URL}.sha256" -o "$SHA_FILE"; then
+  echo "error: failed to download SHA-256 checksum from ${URL}.sha256" >&2
+  exit 1
 fi
+(
+  cd "$WORK_DIR"
+  shasum -a 256 -c "$SHA_FILE"
+)
 
 echo "==> Extracting $APP_NAME"
 mkdir -p "$WORK_DIR/extract"
@@ -91,11 +93,14 @@ echo "==> Installing to $DEST"
 mkdir -p "$INSTALL_DIR" 2>/dev/null || true
 
 if [[ -w "$INSTALL_DIR" ]]; then
+  echo "==> Replacing $DEST"
   rm -rf "$DEST"
   ditto "$APP_SRC" "$DEST"
 else
   echo "Administrator privileges are required to write to $INSTALL_DIR"
+  echo "==> Removing existing $DEST (sudo rm -rf)"
   sudo rm -rf "$DEST"
+  echo "==> Installing $APP_NAME to $DEST (sudo ditto)"
   sudo ditto "$APP_SRC" "$DEST"
 fi
 

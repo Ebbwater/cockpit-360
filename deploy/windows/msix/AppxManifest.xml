@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cockpit 360 package manifest (Microsoft Store MSIX, packaged Win32 desktop app).
+
+  Partner Center reserved identity values (public distribution identities):
+
+    Package/Identity/@Name                  Ebbwater.Cockpit360
+    Package/Identity/@Publisher             CN=32700780-5AAE-4D15-A591-B49543B86C16
+    Package/Properties/PublisherDisplayName Ebbwater
+    Package Family Name (for reference)     Ebbwater.Cockpit360_46f4w9xy8kqdr
+    Package SID (for reference)             S-1-15-2-2773524343-4064908155-3829490526-1618151766-3206878962-1953778669-2984390340
+    Store ID (for reference)                9N5QNDF4S3WJ
+
+  Package/Identity/@Version is the four-part form of the workspace version
+  (Cargo.toml: 0.2.0 -> 0.2.0.0). deploy/windows/msix/package-msix.sh refuses
+  to pack when Identity/@Version differs from Cargo.toml, so a release bump
+  updates Cargo.toml and this manifest together.
+
+  No signature here on purpose: the Microsoft Store re-signs submitted MSIX
+  packages with a Microsoft certificate during publishing. Only the hosted
+  wack-gate job signs a disposable copy with a throwaway self-signed cert
+  matching Publisher so appcert.exe can side-load and test it.
+-->
+<Package
+    xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+    xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+    xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+    IgnorableNamespaces="uap rescap">
+
+  <Identity
+      Name="Ebbwater.Cockpit360"
+      Publisher="CN=32700780-5AAE-4D15-A591-B49543B86C16"
+      Version="0.2.0.0"
+      ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Cockpit 360</DisplayName>
+    <PublisherDisplayName>Ebbwater</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Independent native desktop client for Linux Cockpit hosts over SSH tunnels, direct WebSockets, and Tailscale.</Description>
+  </Properties>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.22621.0" />
+  </Dependencies>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <Capability Name="internetClient" />
+    <Capability Name="privateNetworkClientServer" />
+  </Capabilities>
+
+  <Applications>
+    <Application Id="Cockpit360" Executable="cockpit-360.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+          DisplayName="Cockpit 360"
+          Description="Independent native desktop client for Linux Cockpit hosts"
+          BackgroundColor="transparent"
+          Square150x150Logo="Assets\Square150x150Logo.png"
+          Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" ShortName="Cockpit 360" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#121617" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+</Package>

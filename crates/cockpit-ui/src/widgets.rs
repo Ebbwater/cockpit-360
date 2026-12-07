@@ -133,13 +133,19 @@ pub fn draw_nav_icon(ui: &mut Ui, icon: NavIcon, color: Color32) {
                 StrokeKind::Middle,
             );
             p.rect_stroke(
-                Rect::from_min_max(Pos2::new(mid.x + gap, r.top()), Pos2::new(r.right(), mid.y - gap)),
+                Rect::from_min_max(
+                    Pos2::new(mid.x + gap, r.top()),
+                    Pos2::new(r.right(), mid.y - gap),
+                ),
                 1.5,
                 st,
                 StrokeKind::Middle,
             );
             p.rect_stroke(
-                Rect::from_min_max(Pos2::new(r.left(), mid.y + gap), Pos2::new(mid.x - gap, r.bottom())),
+                Rect::from_min_max(
+                    Pos2::new(r.left(), mid.y + gap),
+                    Pos2::new(mid.x - gap, r.bottom()),
+                ),
                 1.5,
                 st,
                 StrokeKind::Middle,
@@ -168,7 +174,10 @@ pub fn draw_nav_icon(ui: &mut Ui, icon: NavIcon, color: Color32) {
                 let a = (i as f32) * std::f32::consts::FRAC_PI_2;
                 let dir = Vec2::new(a.cos(), a.sin());
                 p.line_segment(
-                    [r.center() + dir * (r.width() * 0.34), r.center() + dir * (r.width() * 0.5)],
+                    [
+                        r.center() + dir * (r.width() * 0.34),
+                        r.center() + dir * (r.width() * 0.5),
+                    ],
                     st,
                 );
             }
@@ -177,7 +186,10 @@ pub fn draw_nav_icon(ui: &mut Ui, icon: NavIcon, color: Color32) {
             p.rect_stroke(r, 2.0, st, StrokeKind::Middle);
             for f in [0.3, 0.52, 0.74] {
                 let y = r.top() + r.height() * f;
-                p.line_segment([Pos2::new(r.left() + 2.5, y), Pos2::new(r.right() - 2.5, y)], st);
+                p.line_segment(
+                    [Pos2::new(r.left() + 2.5, y), Pos2::new(r.right() - 2.5, y)],
+                    st,
+                );
             }
         }
         NavIcon::Storage => {
@@ -230,13 +242,25 @@ pub fn draw_nav_icon(ui: &mut Ui, icon: NavIcon, color: Color32) {
         NavIcon::Updates => {
             p.circle_stroke(r.center(), r.width() * 0.44, st);
             let cx = r.center().x;
-            p.line_segment([Pos2::new(cx, r.top() + 3.5), Pos2::new(cx, r.bottom() - 3.5)], st);
             p.line_segment(
-                [Pos2::new(cx - 2.8, r.bottom() - 6.0), Pos2::new(cx, r.bottom() - 3.2)],
+                [
+                    Pos2::new(cx, r.top() + 3.5),
+                    Pos2::new(cx, r.bottom() - 3.5),
+                ],
                 st,
             );
             p.line_segment(
-                [Pos2::new(cx + 2.8, r.bottom() - 6.0), Pos2::new(cx, r.bottom() - 3.2)],
+                [
+                    Pos2::new(cx - 2.8, r.bottom() - 6.0),
+                    Pos2::new(cx, r.bottom() - 3.2),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(cx + 2.8, r.bottom() - 6.0),
+                    Pos2::new(cx, r.bottom() - 3.2),
+                ],
                 st,
             );
         }
@@ -296,9 +320,7 @@ pub fn sidebar_toggle_button(ui: &mut Ui, palette: &CockpitPalette, open: bool) 
     let size = Vec2::new(28.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let acc_label = if open { "Hide Nav" } else { "Show Nav" };
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), acc_label)
-    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), acc_label));
 
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -346,20 +368,32 @@ pub fn sidebar_toggle_button(ui: &mut Ui, palette: &CockpitPalette, open: bool) 
     let chev_st = Stroke::new(1.3, fg);
     if open {
         p.line_segment(
-            [Pos2::new(chev_x + 1.4, chev_y - 2.4), Pos2::new(chev_x - 1.2, chev_y)],
+            [
+                Pos2::new(chev_x + 1.4, chev_y - 2.4),
+                Pos2::new(chev_x - 1.2, chev_y),
+            ],
             chev_st,
         );
         p.line_segment(
-            [Pos2::new(chev_x - 1.2, chev_y), Pos2::new(chev_x + 1.4, chev_y + 2.4)],
+            [
+                Pos2::new(chev_x - 1.2, chev_y),
+                Pos2::new(chev_x + 1.4, chev_y + 2.4),
+            ],
             chev_st,
         );
     } else {
         p.line_segment(
-            [Pos2::new(chev_x - 1.2, chev_y - 2.4), Pos2::new(chev_x + 1.4, chev_y)],
+            [
+                Pos2::new(chev_x - 1.2, chev_y - 2.4),
+                Pos2::new(chev_x + 1.4, chev_y),
+            ],
             chev_st,
         );
         p.line_segment(
-            [Pos2::new(chev_x + 1.4, chev_y), Pos2::new(chev_x - 1.2, chev_y + 2.4)],
+            [
+                Pos2::new(chev_x + 1.4, chev_y),
+                Pos2::new(chev_x - 1.2, chev_y + 2.4),
+            ],
             chev_st,
         );
     }
@@ -489,7 +523,10 @@ pub fn responsive_split(
     );
     let right_rect = Rect::from_min_max(
         Pos2::new(avail_rect.min.x + left_w + SPLITTER_W, avail_rect.min.y),
-        Pos2::new(avail_rect.min.x + left_w + SPLITTER_W + right_w, pane_bottom),
+        Pos2::new(
+            avail_rect.min.x + left_w + SPLITTER_W + right_w,
+            pane_bottom,
+        ),
     );
 
     // Pane 0 (left)
@@ -548,11 +585,9 @@ pub fn responsive_split(
         Pos2::new(avail_rect.min.x + left_w, avail_rect.min.y),
         Vec2::new(SPLITTER_W, row_h),
     );
-    let split_resp = ui.interact(
-        split_rect,
-        state_id.with("handle"),
-        Sense::click_and_drag(),
-    );
+    let split_resp = ui
+        .interact(split_rect, state_id.with("handle"), Sense::click_and_drag())
+        .accessible_name("Pane resize handle");
     let active = split_resp.hovered() || split_resp.dragged();
     if active {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
@@ -579,7 +614,11 @@ pub fn responsive_split(
         Stroke::new(if active { 2.0 } else { 1.0 }, line_color),
     );
     for dy in [-6.0f32, 0.0, 6.0] {
-        p.circle_filled(Pos2::new(cx, cy + dy), if active { 1.8 } else { 1.2 }, line_color);
+        p.circle_filled(
+            Pos2::new(cx, cy + dy),
+            if active { 1.8 } else { 1.2 },
+            line_color,
+        );
     }
 
     if split_resp.double_clicked() {
@@ -598,11 +637,7 @@ pub fn responsive_split(
 
 /// Renders pane `0` and pane `1` side-by-side when `ui.available_width() >= breakpoint`,
 /// otherwise stacks them vertically so modules never crush or clip on narrow windows.
-pub fn responsive_pair(
-    ui: &mut Ui,
-    breakpoint: f32,
-    render_pane: impl FnMut(&mut Ui, usize),
-) {
+pub fn responsive_pair(ui: &mut Ui, breakpoint: f32, render_pane: impl FnMut(&mut Ui, usize)) {
     let salt_id: Id = ui.next_auto_id();
     let salt_str = format!("pair_{:x}", salt_id.value());
     responsive_split(
@@ -657,7 +692,10 @@ pub fn cockpit_card<R>(
     let mut natural_outer_h = 0.0f32;
 
     let frame_resp = card_frame(palette).show(ui, |ui| {
-    let avail_w = ui.available_width().min((max_outer_w - 28.0).max(1.0)).max(1.0);
+        let avail_w = ui
+            .available_width()
+            .min((max_outer_w - 28.0).max(1.0))
+            .max(1.0);
         ui.set_min_width(avail_w);
         ui.set_max_width(avail_w);
         if avail_w < 410.0 {
@@ -722,7 +760,12 @@ pub fn paint_hairline(ui: &mut Ui, color: Color32) {
 }
 
 /// Renders a rounded semantic status pill (`active`, `failed`, `warning`, etc.).
-pub fn status_pill(ui: &mut Ui, palette: &CockpitPalette, text: &str, tone: StatusTone) -> Response {
+pub fn status_pill(
+    ui: &mut Ui,
+    palette: &CockpitPalette,
+    text: &str,
+    tone: StatusTone,
+) -> Response {
     let (fg, bg) = palette.tone_colors(tone);
     let border = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 110);
     Frame::new()
@@ -735,7 +778,12 @@ pub fn status_pill(ui: &mut Ui, palette: &CockpitPalette, text: &str, tone: Stat
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
                 ui.painter().circle_filled(dot_rect.center(), 3.0, fg);
-                ui.label(RichText::new(text).size(palette.pt(11.5)).strong().color(fg));
+                ui.label(
+                    RichText::new(text)
+                        .size(palette.pt(11.5))
+                        .strong()
+                        .color(fg),
+                );
             });
         })
         .response
@@ -819,13 +867,9 @@ pub fn page_header(
             .shrink_left()
             .wrap_mode(TextWrapMode::Wrap)
             .spacing(16.0)
-            .show(
-                ui,
-                title_block,
-                |ui| {
-                    right(ui);
-                },
-            );
+            .show(ui, title_block, |ui| {
+                right(ui);
+            });
     }
     ui.add_space(6.0);
     paint_hairline(ui, palette.border);
@@ -868,7 +912,8 @@ pub fn segmented_bar(
         if f > 0.001 {
             let seg_w = (rect.width() * f).min(rect.right() - x);
             if seg_w >= 1.0 {
-                let seg_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(seg_w, height));
+                let seg_rect =
+                    Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(seg_w, height));
                 painter.rect_filled(seg_rect, 2.0, *color);
                 x += seg_w;
             }
@@ -877,7 +922,12 @@ pub fn segmented_bar(
             tooltip_lines.push(*label);
         }
     }
-    painter.rect_stroke(rect, 4.0, Stroke::new(1.0, palette.border), StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, palette.border),
+        StrokeKind::Inside,
+    );
 
     if !tooltip_lines.is_empty() {
         resp.on_hover_text(tooltip_lines.join("\n"));
@@ -929,7 +979,11 @@ pub fn time_series_chart(
         .flat_map(|s| s.values.iter().copied())
         .fold(0.0f32, f32::max);
     let y_max = y_max_override
-        .unwrap_or(if data_max <= 0.0 { 1.0 } else { data_max * 1.15 })
+        .unwrap_or(if data_max <= 0.0 {
+            1.0
+        } else {
+            data_max * 1.15
+        })
         .max(1e-3);
 
     // Gridlines (0%, 50%, 100%)
@@ -972,7 +1026,11 @@ pub fn time_series_chart(
                     s.color.r(),
                     s.color.g(),
                     s.color.b(),
-                    if palette.mode == crate::theme::ThemeMode::Dark { 36 } else { 42 },
+                    if palette.mode == crate::theme::ThemeMode::Dark {
+                        36
+                    } else {
+                        42
+                    },
                 );
                 for win in line_pts.windows(2) {
                     let a = win[0];
@@ -1000,7 +1058,10 @@ pub fn time_series_chart(
             let idx = (rel_x * (max_len - 1) as f32).round() as usize;
             let snap_x = plot.left() + (idx as f32 / (max_len - 1) as f32) * plot.width();
             painter.line_segment(
-                [Pos2::new(snap_x, plot.top()), Pos2::new(snap_x, plot.bottom())],
+                [
+                    Pos2::new(snap_x, plot.top()),
+                    Pos2::new(snap_x, plot.bottom()),
+                ],
                 Stroke::new(1.0, palette.text_muted),
             );
             let mut tip_lines = Vec::new();

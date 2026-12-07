@@ -587,10 +587,37 @@ pub enum PendingAuthModal {
 pub enum ConfirmAction {
     Reboot,
     PowerOff,
-    UnmountFilesystem { mountpoint: String },
-    KillProcess { pid: u32, cmd: String, sig: String },
-    DeleteUser { username: String },
-    DeletePath { dir: String, path: String },
+    UnmountFilesystem {
+        mountpoint: String,
+    },
+    KillProcess {
+        pid: u32,
+        cmd: String,
+        sig: String,
+    },
+    DeleteUser {
+        username: String,
+    },
+    DeletePath {
+        dir: String,
+        path: String,
+    },
+    DeleteFirewallRule {
+        session_id: u64,
+        backend: String,
+        rule_id: String,
+    },
+    AddFirewallRule {
+        session_id: u64,
+        backend: String,
+        spec: String,
+        allow: bool,
+    },
+    ToggleFirewall {
+        session_id: u64,
+        backend: String,
+        enabled: bool,
+    },
 }
 
 /// Memoized filter indices for `systemd` units to avoid scanning hundreds of rows every frame.
@@ -995,9 +1022,11 @@ pub enum UiCommand {
         action: UnitAction,
     },
     DiscoverTailscale,
+    #[cfg(not(feature = "store"))]
     CheckAppUpdate {
         manual: bool,
     },
+    #[cfg(not(feature = "store"))]
     InstallAppUpdate {
         release: Box<crate::updater::ReleaseInfo>,
     },
@@ -1194,10 +1223,12 @@ pub enum UiEvent {
     TailscaleDiscovered {
         hosts: Result<Vec<crate::profiles::TailscaleHost>, String>,
     },
+    #[cfg(not(feature = "store"))]
     AppUpdateChecked {
         manual: bool,
         result: Result<crate::updater::AppUpdateStatus, String>,
     },
+    #[cfg(not(feature = "store"))]
     AppUpdateInstalled {
         version: String,
         result: Result<crate::updater::InstallTarget, String>,

@@ -1,0 +1,44 @@
+# Cockpit 360 Code Signing Policy
+
+This document states how Cockpit 360 Windows artifacts are distributed and signed today, how MSIX packages trace back to source, and what remains unsigned. It describes the current posture, not an aspirational plan.
+
+## Summary
+
+- **GitHub Releases Windows downloads are unsigned.** `Cockpit-360-Windows-x86_64.zip` and `cockpit-360.exe` on [GitHub Releases](https://github.com/Ebbwater/cockpit-360/releases) carry no Authenticode signature. Integrity is published via `.sha256` sidecars (`SHA256SUMS` for cross-built outputs) over HTTPS.
+- **The Microsoft Store MSIX channel is signed by Microsoft.** The workflow builds and verifies an unsigned MSIX package (`Cockpit-360-<version>-x64.msix`), and Microsoft re-signs submitted packages with a Microsoft certificate during Partner Center publishing.
+- **No paid Authenticode certificate is held.** There is no OV/EV certificate or cloud HSM signing key in use for direct Windows downloads.
+
+## Direct GitHub Downloads (Unsigned)
+
+Direct Windows downloads from GitHub Releases carry no Authenticode signature: Microsoft Defender SmartScreen or browser heuristics may display a warning on download until reputation accumulates. Verify downloaded archives against the published `.sha256` checksum over HTTPS.
+
+Two Windows build recipes exist in this repository:
+
+- `.github/workflows/release.yml` (`package-windows` on `windows-latest`) builds the portable ZIP with `--features webview` (embedding WebView2 loader support alongside the standard GitHub release updater).
+- `deploy/windows/cross-build.sh` (and `.github/workflows/windows-build.yml` `windows-x64` / `store-package`) cross-builds a static-CRT pure-native `cockpit-360.exe` on Linux using pinned `llvm-mingw` `20261020`, importing only inbox Windows system DLLs (verified via `llvm-objdump -p`).
+
+## Microsoft Store Channel
+
+- **Package:** `Cockpit-360-<version>-x64.msix` (packaged Win32 full-trust desktop app running `cockpit-360.exe`, `x64`, `en-US`), built from the tagged release commit by `.github/workflows/windows-build.yml` (`store-package`) with `--features store` (and without `webview`, avoiding non-system `WebView2Loader.dll` and read-only `WindowsApps` WebView2 user-data directory issues).
+- **Partner Center Identity:**
+
+  | Field | Value |
+  |---|---|
+  | Package/Identity Name | `Ebbwater.Cockpit360` |
+  | Publisher | `CN=32700780-5AAE-4D15-A591-B49543B86C16` |
+  | Publisher Display Name | `Ebbwater` |
+  | Package Family Name (PFN) | `Ebbwater.Cockpit360_46f4w9xy8kqdr` |
+  | Package SID | `S-1-15-2-2773524343-4064908155-3829490526-1618151766-3206878962-1953778669-2984390340` |
+  | Store ID | `9N5QNDF4S3WJ` |
+
+  Source of truth: `deploy/windows/msix/AppxManifest.xml`.
+- **Unsigned submission artifact:** Partner Center rejects self-signed packages uploaded for Store submission and re-signs accepted packages with a Microsoft certificate. The `store-package` job emits an unsigned `.msix` verified by `deploy/windows/msix/verify-msix.py`.
+- **Hosted WACK verification:** The `wack-gate` job in `.github/workflows/windows-build.yml` copies the unsigned MSIX to `wack-test.msix` on a disposable `windows-latest` runner, creates a one-day self-signed certificate whose subject equals `CN=32700780-5AAE-4D15-A591-B49543B86C16`, validates it with `deploy/windows/msix/wack-cert.ps1`, signs `wack-test.msix` by `/sha1` thumbprint using `deploy/windows/msix/resolve-signtool.ps1`, trusts it in `TrustedPeople`, installs via `Add-AppxPackage`, runs `appcert.exe`, evaluates `wack-report.xml` with `deploy/windows/msix/parse-wack-report.ps1`, and uploads `wack-report.xml`. The throwaway cert disappears with the ephemeral runner and never signs any release artifact.
+- **Pending hosted WACK evidence:** Hosted `wack-gate` execution on `windows-latest` runs on tag/dispatch in GitHub Actions; exact WACK test counts and any optional `Blocked executables` findings (`CreateProcessW` / `cmd.exe` from `plugins.rs` browser launch, `tailscale`, `ssh`, and Rust `std::process::Command`) will be recorded from `wack-report.xml` after the first hosted `windows-build` run.
+
+## Build Provenance & Integrity Gates
+
+- **Toolchain pins:** `.github/workflows/windows-build.yml` and `deploy/windows/cross-build.sh` share the pinned `llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64.tar.xz` (`sha256: 55064b60b991a1e1e8090b8c2f84e82b22cfe5903d12c159d65064cf5e8ae335`).
+- **MSIX SDK pin:** `deploy/windows/msix/bootstrap-makemsix.sh` checks out pinned `microsoft/msix-packaging` commit `25a65f5c1690930813bcc10cdf1d59fa865f2bb1`, verifies the worktree SHA-256 digest `5b850191232ff0034df1eaf8fc09642651ca38535d0113138e70e914cffc93b6` under forced `C` locale collation (`test-sdk-digest.sh` proves tamper/locale invariants offline), and configures Xerces with `-Dtranscoder=gnuiconv -Dmessage-loader=inmemory`.
+- **Fail-closed binary metadata:** `crates/cockpit-ui/build.rs` fails the build when `COCKPIT_REQUIRE_VERSIONINFO=1` and resource compilation fails, and `deploy/windows/versioninfo.py` parses the built PE `RT_VERSION` block directly to enforce `ProductName="Cockpit 360"`, `CompanyName="Ebbwater"`, `FileDescription`, `OriginalFilename="cockpit-360.exe"`, and matching workspace version.
+- **Store feature verification:** `package-msix.sh` builds with `COCKPIT_CARGO_FEATURES=store`, rejects any Store binary containing `api.github.com/repos`, `/releases/latest`, or `Check for updates automatically`, packs via `makemsix`, and runs `verify-msix.py` over the OPC structure, manifest identity/version/language (`en-US`), referenced `Assets/*`, block-map SHA-256 hashes, `THIRD-PARTY-NOTICES`, `LICENSE-MIT`, `LICENSE-APACHE`, and absence of `AppxSignature.p7x`.

@@ -391,9 +391,7 @@ impl CockpitClient {
                     pongs_sent += 1;
                 }
                 Some(
-                    ev @ (ChannelEvent::Data(_)
-                    | ChannelEvent::Done(_)
-                    | ChannelEvent::Ack { .. }),
+                    ev @ (ChannelEvent::Data(_) | ChannelEvent::Done(_) | ChannelEvent::Ack { .. }),
                 ) => {
                     buffered.push_back(ev);
                 }
@@ -818,9 +816,12 @@ mod tests {
         let (mut ch, _) = open_handle.await.unwrap().unwrap();
 
         // Server sends data followed by channel-level ping with sequence=16384.
-        s_tx.send(Frame::channel(channel.clone(), Bytes::from_static(b"chunk-1")))
-            .await
-            .unwrap();
+        s_tx.send(Frame::channel(
+            channel.clone(),
+            Bytes::from_static(b"chunk-1"),
+        ))
+        .await
+        .unwrap();
         s_tx.send(Frame::control(
             ControlMessage::Ping {
                 channel: Some(channel.clone()),
@@ -831,9 +832,12 @@ mod tests {
         ))
         .await
         .unwrap();
-        s_tx.send(Frame::channel(channel.clone(), Bytes::from_static(b"chunk-2")))
-            .await
-            .unwrap();
+        s_tx.send(Frame::channel(
+            channel.clone(),
+            Bytes::from_static(b"chunk-2"),
+        ))
+        .await
+        .unwrap();
 
         tokio::task::yield_now().await;
         // Pong must NOT be sent until consumer actually consumes past the ping!
@@ -881,8 +885,9 @@ mod tests {
             async move { client.open_raw_channel("stream", Map::new()).await }
         });
         let open1 = s_rx.recv().await.unwrap();
-        let ControlMessage::Open { channel: ch1_id, .. } =
-            ControlMessage::from_json_bytes(&open1.payload).unwrap()
+        let ControlMessage::Open {
+            channel: ch1_id, ..
+        } = ControlMessage::from_json_bytes(&open1.payload).unwrap()
         else {
             panic!();
         };
@@ -903,8 +908,9 @@ mod tests {
             async move { client.open_raw_channel("dbus-json3", Map::new()).await }
         });
         let open2 = s_rx.recv().await.unwrap();
-        let ControlMessage::Open { channel: ch2_id, .. } =
-            ControlMessage::from_json_bytes(&open2.payload).unwrap()
+        let ControlMessage::Open {
+            channel: ch2_id, ..
+        } = ControlMessage::from_json_bytes(&open2.payload).unwrap()
         else {
             panic!();
         };

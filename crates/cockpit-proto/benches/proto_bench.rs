@@ -28,17 +28,23 @@ fn bench_codec(c: &mut Criterion) {
         });
 
         let mut encoded = BytesMut::new();
-        CockpitCodec::new().encode(frame.clone(), &mut encoded).unwrap();
+        CockpitCodec::new()
+            .encode(frame.clone(), &mut encoded)
+            .unwrap();
         let encoded_bytes = encoded.freeze();
 
-        group.bench_with_input(BenchmarkId::new("decode", size), &encoded_bytes, |b, raw| {
-            let mut codec = CockpitCodec::new();
-            b.iter(|| {
-                let mut buf = BytesMut::from(raw.as_ref());
-                let f = codec.decode(&mut buf).unwrap().unwrap();
-                black_box(f);
-            });
-        });
+        group.bench_with_input(
+            BenchmarkId::new("decode", size),
+            &encoded_bytes,
+            |b, raw| {
+                let mut codec = CockpitCodec::new();
+                b.iter(|| {
+                    let mut buf = BytesMut::from(raw.as_ref());
+                    let f = codec.decode(&mut buf).unwrap().unwrap();
+                    black_box(f);
+                });
+            },
+        );
 
         let ws_body = CockpitCodec::new().encode_ws_frame(frame.clone()).unwrap();
         group.bench_with_input(

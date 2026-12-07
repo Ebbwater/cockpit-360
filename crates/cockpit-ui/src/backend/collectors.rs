@@ -129,9 +129,12 @@ pub(super) async fn collect_overview_snapshot(
         let (sys_res, host_res, time_res) = tokio::join!(
             async {
                 let dbus = rt.ensure_systemd_dbus(state, session_id).await.ok()?;
-                dbus.get_all_properties("/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager")
-                    .await
-                    .ok()
+                dbus.get_all_properties(
+                    "/org/freedesktop/systemd1",
+                    "org.freedesktop.systemd1.Manager",
+                )
+                .await
+                .ok()
             },
             async {
                 let dbus = DbusChannel::open(
@@ -522,7 +525,9 @@ pub(super) async fn collect_storage_and_net(rt: &SessionRuntime) -> StorageNetBu
                 }
             }
             if iface.gateway.is_empty()
-                && let Some(r) = routes.iter().find(|r| r.dst == "default" && r.dev == iface.name)
+                && let Some(r) = routes
+                    .iter()
+                    .find(|r| r.dst == "default" && r.dev == iface.name)
             {
                 iface.gateway = r.gateway.clone();
             }
@@ -603,7 +608,10 @@ fn parse_lsblk_json(raw: &[u8]) -> Vec<BlockDeviceInfo> {
             let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
             let size_bytes = item
                 .get("size")
-                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
                 .unwrap_or(0);
             let s = |k: &str| {
                 item.get(k)
@@ -807,7 +815,9 @@ fn parse_proc_mdstat(text: &str) -> Vec<MdRaidArrayInfo> {
             }
             if i + 1 < lines.len() {
                 let third = lines[i + 1].trim();
-                if (third.contains("recovery") || third.contains("resync") || third.contains("check"))
+                if (third.contains("recovery")
+                    || third.contains("resync")
+                    || third.contains("check"))
                     && !third.starts_with("md")
                 {
                     details.push(third.to_owned());
@@ -1077,7 +1087,10 @@ fn parse_ufw_numbered_line(line: &str) -> Option<FirewallRule> {
         .position(|c| matches!(*c, "ALLOW" | "DENY" | "REJECT" | "LIMIT"));
     let (action, source) = if let Some(idx) = action_idx {
         let mut act = cols[idx].to_owned();
-        if let Some(dir) = cols.get(idx + 1).filter(|d| matches!(**d, "IN" | "OUT" | "FWD")) {
+        if let Some(dir) = cols
+            .get(idx + 1)
+            .filter(|d| matches!(**d, "IN" | "OUT" | "FWD"))
+        {
             act.push(' ');
             act.push_str(dir);
             let src = cols[idx + 2..].join(" ");
@@ -1109,7 +1122,9 @@ fn parse_firewall_output(text: &str) -> FirewallStatus {
     let lower = rest.to_ascii_lowercase();
     let active = if lower.contains("status: active")
         || lower.contains("(active)")
-        || rest.lines().any(|l| l.trim().eq_ignore_ascii_case("running"))
+        || rest
+            .lines()
+            .any(|l| l.trim().eq_ignore_ascii_case("running"))
     {
         Some(true)
     } else if lower.contains("status: inactive")
@@ -1133,7 +1148,11 @@ fn parse_firewall_output(text: &str) -> FirewallStatus {
         "firewalld" => {
             let zone = rest
                 .lines()
-                .find_map(|l| l.split_whitespace().next().filter(|_| l.contains("(active)") || l.contains("(default)")))
+                .find_map(|l| {
+                    l.split_whitespace()
+                        .next()
+                        .filter(|_| l.contains("(active)") || l.contains("(default)"))
+                })
                 .unwrap_or("default");
             for line in rest.lines() {
                 let trimmed = line.trim();
@@ -1240,8 +1259,10 @@ pub(super) async fn collect_accounts(rt: &SessionRuntime) -> Result<Vec<UserAcco
         let home = cols[5].to_owned();
         let shell = cols[6].to_owned();
         let groups = user_groups.remove(&username).unwrap_or_default();
-        let is_admin =
-            uid == 0 || groups.iter().any(|g| g == "sudo" || g == "wheel" || g == "admin");
+        let is_admin = uid == 0
+            || groups
+                .iter()
+                .any(|g| g == "sudo" || g == "wheel" || g == "admin");
         let locked = *lock_map.get(&username).unwrap_or(&false);
 
         let ssh_path = format!("{}/.ssh/authorized_keys", home.trim_end_matches('/'));
@@ -1365,9 +1386,9 @@ pub(super) async fn run_account_command(
             opts.superuser = su;
             opts.err = Some("out".into());
             match exec_capture(&rt.client, opts).await {
-                Ok(out) if out.exit_status == Some(0) => Ok(format!(
-                    "Updated administrator role for `{username}`"
-                )),
+                Ok(out) if out.exit_status == Some(0) => {
+                    Ok(format!("Updated administrator role for `{username}`"))
+                }
                 Ok(out) => Err(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
                 Err(e) => Err(e.to_string()),
             }
@@ -1396,7 +1417,9 @@ pub(super) async fn run_account_command(
             opts.superuser = su;
             opts.err = Some("out".into());
             match exec_capture(&rt.client, opts).await {
-                Ok(out) if out.exit_status == Some(0) => Ok(format!("Deleted account `{username}`")),
+                Ok(out) if out.exit_status == Some(0) => {
+                    Ok(format!("Deleted account `{username}`"))
+                }
                 Ok(out) => Err(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
                 Err(e) => Err(e.to_string()),
             }
@@ -1578,8 +1601,16 @@ pub(super) async fn collect_updates(
 
     let (list_res, reboot_req, reboot_pkgs) = tokio::join!(
         exec_capture(&rt.client, list_opts),
-        fs_read(&rt.client, "/var/run/reboot-required", FsOpenOptions::default()),
-        fs_read(&rt.client, "/var/run/reboot-required.pkgs", FsOpenOptions::default()),
+        fs_read(
+            &rt.client,
+            "/var/run/reboot-required",
+            FsOpenOptions::default()
+        ),
+        fs_read(
+            &rt.client,
+            "/var/run/reboot-required.pkgs",
+            FsOpenOptions::default()
+        ),
     );
 
     let reboot_required = reboot_req.is_ok();
@@ -1755,12 +1786,8 @@ pub(super) async fn list_remote_dir(
             ..Default::default()
         },
     );
-    let mut ls_opts = StreamOpenOptions::spawn([
-        "ls",
-        "-lAn",
-        "--time-style=+%Y-%m-%d %H:%M",
-        path,
-    ]);
+    let mut ls_opts =
+        StreamOpenOptions::spawn(["ls", "-lAn", "--time-style=+%Y-%m-%d %H:%M", path]);
     ls_opts.superuser = su;
     ls_opts.err = Some("ignore".into());
     let ls_fut = exec_capture(&rt.client, ls_opts);
@@ -1931,7 +1958,10 @@ mod tests {
         let (nm_devs, nm_cfgs) = parse_nmcli_output(
             "eth0:ethernet:connected:Wired connection 1\n---NMCON---\neth0\tWired connection 1\tmanual\t10.0.0.10/24\t10.0.0.1\t1.1.1.1,8.8.8.8",
         );
-        assert_eq!(nm_devs.get("eth0").map(String::as_str), Some("Wired connection 1"));
+        assert_eq!(
+            nm_devs.get("eth0").map(String::as_str),
+            Some("Wired connection 1")
+        );
         let eth0 = nm_cfgs.get("eth0").unwrap();
         assert_eq!(eth0.method, "manual");
         assert_eq!(eth0.addresses, vec!["10.0.0.10/24"]);

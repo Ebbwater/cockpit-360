@@ -370,7 +370,10 @@ impl ControlMessage {
                 }
             }
             Self::SuperuserInitDone => {
-                obj.insert("command".into(), Value::String("superuser-init-done".into()));
+                obj.insert(
+                    "command".into(),
+                    Value::String("superuser-init-done".into()),
+                );
             }
             Self::Hint(extra) => {
                 obj = extra.clone();
@@ -410,7 +413,10 @@ mod tests {
             panic!("expected Init");
         };
         assert_eq!(info.version, 1);
-        assert_eq!(info.os_release.get("ID").map(String::as_str), Some("ubuntu"));
+        assert_eq!(
+            info.os_release.get("ID").map(String::as_str),
+            Some("ubuntu")
+        );
         assert!(info.packages.contains_key("system"));
 
         let open = ControlMessage::Open {
@@ -433,7 +439,10 @@ mod tests {
 
         let opts = ControlMessage::Options {
             channel: "c1".into(),
-            options: Map::from_iter([("window".into(), serde_json::json!({"rows": 40, "cols": 120}))]),
+            options: Map::from_iter([(
+                "window".into(),
+                serde_json::json!({"rows": 40, "cols": 120}),
+            )]),
         };
         let opts_bytes = opts.to_json_bytes().unwrap();
         assert_eq!(ControlMessage::from_json_bytes(&opts_bytes).unwrap(), opts);

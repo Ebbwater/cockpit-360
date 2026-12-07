@@ -2,7 +2,9 @@ use egui::{Frame, Grid, Margin, RichText, ScrollArea, Stroke, Ui};
 
 use crate::model::{ConfirmAction, HostSessionState, UiCommand};
 use crate::theme::{CockpitPalette, StatusTone};
-use crate::widgets::{badge_chip, cockpit_card, hscroll_table, page_header, primary_button, status_pill};
+use crate::widgets::{
+    badge_chip, cockpit_card, hscroll_table, page_header, primary_button, status_pill,
+};
 
 pub fn render_updates(
     ui: &mut Ui,
@@ -34,7 +36,10 @@ pub fn render_updates(
                     refresh_metadata: true,
                 });
             }
-            if total > 0 && !session.updates.installing && primary_button(ui, palette, "Install All Updates").clicked() {
+            if total > 0
+                && !session.updates.installing
+                && primary_button(ui, palette, "Install All Updates").clicked()
+            {
                 session.updates.installing = true;
                 session.updates.install_log.clear();
                 cmds.push(UiCommand::InstallUpdates {
@@ -99,12 +104,7 @@ pub fn render_updates(
                 StatusTone::Info,
             );
             if sec > 0 {
-                status_pill(
-                    ui,
-                    palette,
-                    &format!("{sec} security"),
-                    StatusTone::Danger,
-                );
+                status_pill(ui, palette, &format!("{sec} security"), StatusTone::Danger);
             }
         }
         if !session.updates.backend.is_empty() {
@@ -140,7 +140,8 @@ pub fn render_updates(
                                     )
                                     .code_editor()
                                     .desired_width(f32::INFINITY),
-                                );
+                                )
+                                .accessible_name("Package update install log");
                             });
                     },
                 );
@@ -178,9 +179,17 @@ pub fn render_updates(
                                         } else {
                                             &u.current_version
                                         });
-                                        ui.monospace(RichText::new(&u.available_version).color(palette.accent));
+                                        ui.monospace(
+                                            RichText::new(&u.available_version)
+                                                .color(palette.accent),
+                                        );
                                         if u.is_security {
-                                            status_pill(ui, palette, "Security", StatusTone::Danger);
+                                            status_pill(
+                                                ui,
+                                                palette,
+                                                "Security",
+                                                StatusTone::Danger,
+                                            );
                                         } else {
                                             badge_chip(ui, palette, "Update", StatusTone::Info);
                                         }

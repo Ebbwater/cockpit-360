@@ -166,9 +166,10 @@ async fn ws_backend_auth_headers_and_cockpit_bridge_relay() {
         let _ = bridge.kill().await;
     });
 
-    let cfg = WsConfig::new(format!("ws://{addr}"))
-        .with_basic_auth("testuser", "testpass");
-    let session = connect_ws(cfg).await.expect("connect_ws to mock cockpit-ws");
+    let cfg = WsConfig::new(format!("ws://{addr}")).with_basic_auth("testuser", "testpass");
+    let session = connect_ws(cfg)
+        .await
+        .expect("connect_ws to mock cockpit-ws");
 
     let client = CockpitClient::connect(session.tx, session.rx, InitOptions::default())
         .await
@@ -179,7 +180,10 @@ async fn ws_backend_auth_headers_and_cockpit_bridge_relay() {
         .await
         .expect("dbus over ws");
     let props = dbus
-        .get_all_properties("/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager")
+        .get_all_properties(
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+        )
         .await
         .expect("systemd GetAll properties over ws");
     assert!(props.contains_key("Version"));
@@ -251,7 +255,12 @@ async fn ssh_tunnel_via_stdio_wrapper_handshake_and_dbus() {
         let logged = std::fs::read_to_string(&args_log).unwrap();
         let lines: Vec<&str> = logged.lines().collect();
         assert!(lines.contains(&"-T"));
-        assert!(lines.contains(&"StrictHostKeyChecking=accept-new"));
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.starts_with("StrictHostKeyChecking="))
+        );
+        assert!(!lines.iter().any(|l| l.starts_with("ConnectTimeout=")));
         assert!(lines.contains(&"-p"));
         assert!(lines.contains(&"2222"));
         assert!(lines.contains(&"alice@example-host"));
@@ -266,6 +275,38 @@ async fn ssh_tunnel_via_stdio_wrapper_handshake_and_dbus() {
 async fn empty_ssh_target_is_rejected() {
     let err = connect_ssh(SshConfig::new("   ")).await;
     assert!(err.is_err());
+}
+
+#[test]
+fn ssh_args_do_not_override_user_config() {
+    let config = cockpit_transport::ssh::SshConfig::new("example.invalid");
+    let args = cockpit_transport::ssh::ssh_command_args(&config);
+    assert!(!args.iter().any(|a| a.starts_with("StrictHostKeyChecking=")));
+    assert!(!args.iter().any(|a| a.starts_with("ConnectTimeout=")));
+    assert!(!args.iter().any(|a| a == "-o"));
+    assert!(args.iter().any(|a| a == "-T"));
+
+    let mut batch_cfg = cockpit_transport::ssh::SshConfig::new("example.invalid");
+    batch_cfg.batch_mode = true;
+    let batch_args = cockpit_transport::ssh::ssh_command_args(&batch_cfg);
+    assert!(
+        !batch_args
+            .iter()
+            .any(|a| a.starts_with("StrictHostKeyChecking="))
+    );
+    assert!(!batch_args.iter().any(|a| a.starts_with("ConnectTimeout=")));
+    assert!(batch_args.iter().any(|a| a == "BatchMode=yes"));
+
+    let mut explicit_cfg = cockpit_transport::ssh::SshConfig::new("example.invalid");
+    explicit_cfg.connect_timeout_secs = 30;
+    explicit_cfg.strict_host_key_checking = Some("yes".to_owned());
+    let explicit_args = cockpit_transport::ssh::ssh_command_args(&explicit_cfg);
+    assert!(
+        explicit_args
+            .iter()
+            .any(|a| a == "StrictHostKeyChecking=yes")
+    );
+    assert!(explicit_args.iter().any(|a| a == "ConnectTimeout=30"));
 }
 
 #[test]
@@ -303,8 +344,10 @@ async fn live_cockpit_ws_local_session_handshake_dbus_and_metrics() {
     let url = format!("ws://127.0.0.1:{port}");
     let mut session = None;
     for _ in 0..25 {
-        let cfg = WsConfig::new(&url)
-            .with_keepalive(Some(Duration::from_millis(150)), Some(Duration::from_secs(5)));
+        let cfg = WsConfig::new(&url).with_keepalive(
+            Some(Duration::from_millis(150)),
+            Some(Duration::from_secs(5)),
+        );
         if let Ok(s) = connect_ws(cfg).await {
             session = Some(s);
             break;
@@ -341,12 +384,18 @@ async fn live_cockpit_ws_local_session_handshake_dbus_and_metrics() {
     let mut metrics = MetricsChannel::open(
         &client,
         150,
-        vec![MetricSpec::rate("cpu.basic.user"), MetricSpec::instant("memory.used")],
+        vec![
+            MetricSpec::rate("cpu.basic.user"),
+            MetricSpec::instant("memory.used"),
+        ],
     )
     .await
     .expect("metrics1 over live cockpit-ws");
     assert!(matches!(metrics.recv().await, Some(MetricsEvent::Meta(_))));
-    assert!(matches!(metrics.recv().await, Some(MetricsEvent::Samples(_))));
+    assert!(matches!(
+        metrics.recv().await,
+        Some(MetricsEvent::Samples(_))
+    ));
     let _ = metrics.close().await;
 
     client.shutdown().await;
@@ -378,7 +427,10 @@ async fn ws_x_conversation_interactive_challenge_succeeds() {
         let (mut s2, _) = listener.accept().await.unwrap();
         let n = s2.read(&mut buf).await.unwrap();
         let req2 = String::from_utf8_lossy(&buf[..n]);
-        let expected_auth = format!("Authorization: X-Conversation cid42 {}", BASE64.encode(b"991122"));
+        let expected_auth = format!(
+            "Authorization: X-Conversation cid42 {}",
+            BASE64.encode(b"991122")
+        );
         assert!(req2.contains(&expected_auth), "unexpected req2: {req2}");
         s2.write_all(
             b"HTTP/1.1 200 OK\r\nSet-Cookie: cockpit=conv-cookie; Path=/\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
@@ -528,14 +580,16 @@ async fn wss_self_signed_tls_respects_accept_invalid_certs_flag() {
 
     // Strict mode must reject the self-signed certificate.
     let strict_res = connect_ws(WsConfig::new(format!("wss://localhost:{port}"))).await;
-    assert!(strict_res.is_err(), "strict TLS should reject self-signed cert");
+    assert!(
+        strict_res.is_err(),
+        "strict TLS should reject self-signed cert"
+    );
 
     // Opt-in accept_invalid_certs = true must succeed.
-    let session = connect_ws(
-        WsConfig::new(format!("wss://localhost:{port}")).accept_invalid_certs(true),
-    )
-    .await
-    .expect("accept_invalid_certs should allow self-signed cert");
+    let session =
+        connect_ws(WsConfig::new(format!("wss://localhost:{port}")).accept_invalid_certs(true))
+            .await
+            .expect("accept_invalid_certs should allow self-signed cert");
     let client = CockpitClient::connect(session.tx, session.rx, InitOptions::default())
         .await
         .expect("init over self-signed wss");
