@@ -61,3 +61,4 @@ cargo check -p cockpit-transport --features russh
   ```
 - **Windows (`x86_64`):** Portable archive (`Cockpit-360-Windows-x86_64.zip`) built with WebView2 support (`--features webview`) and WinGet manifests in [`deploy/winget`](deploy/winget).
 - **Linux (`x86_64` & `arm64`):** Release tarballs (`.tar.gz`), Debian/Ubuntu packages (`.deb` via [`deploy/linux/package-deb.sh`](deploy/linux/package-deb.sh)), and AppImage packages ([`deploy/linux/package-appimage.sh`](deploy/linux/package-appimage.sh)).
+- **Security & Releases:** Report vulnerabilities per [`SECURITY.md`](SECURITY.md) and review release history in [`CHANGELOG.md`](CHANGELOG.md).
