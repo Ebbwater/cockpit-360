@@ -384,33 +384,36 @@ pub fn render_network(
                                             .spacing([10.0, 5.0])
                                             .show(ui, |ui| {
                                                 if session.net_edit_manual {
-                                                    ui.label("IPv4 CIDR:");
+                                                    let addr_lbl = ui.label("IPv4 CIDR:");
                                                     ui.add(
                                                         egui::TextEdit::singleline(
                                                             &mut session.net_edit_addr,
                                                         )
                                                         .desired_width(180.0)
                                                         .hint_text("192.168.1.50/24"),
-                                                    );
+                                                    )
+                                                    .labelled_by(addr_lbl.id);
                                                     ui.end_row();
-                                                    ui.label("Gateway:");
+                                                    let gw_lbl = ui.label("Gateway:");
                                                     ui.add(
                                                         egui::TextEdit::singleline(
                                                             &mut session.net_edit_gateway,
                                                         )
                                                         .desired_width(180.0)
                                                         .hint_text("192.168.1.1"),
-                                                    );
+                                                    )
+                                                    .labelled_by(gw_lbl.id);
                                                     ui.end_row();
                                                 }
-                                                ui.label("DNS Servers:");
+                                                let dns_lbl = ui.label("DNS Servers:");
                                                 ui.add(
                                                     egui::TextEdit::singleline(
                                                         &mut session.net_edit_dns,
                                                     )
                                                     .desired_width(180.0)
                                                     .hint_text("1.1.1.1, 8.8.8.8"),
-                                                );
+                                                )
+                                                .labelled_by(dns_lbl.id);
                                                 ui.end_row();
                                             });
                                         ui.add_space(6.0);
@@ -542,7 +545,8 @@ pub fn render_network(
                                         egui::TextEdit::singleline(&mut session.fw_rule_spec)
                                             .desired_width(180.0)
                                             .hint_text("22/tcp, 8080/tcp, or ssh"),
-                                    );
+                                    )
+                                    .accessible_name("Firewall rule specification");
                                     let can_add = !session.fw_rule_spec.trim().is_empty();
                                     ui.add_enabled_ui(can_add, |ui| {
                                         if primary_button(ui, palette, "Add Rule").clicked() {
@@ -609,7 +613,8 @@ pub fn render_network(
                                         .code_editor()
                                         .desired_width(f32::INFINITY)
                                         .desired_rows(8),
-                                );
+                                )
+                                .accessible_name("Firewall status output");
                             }
                         },
                     );

@@ -548,11 +548,13 @@ pub fn responsive_split(
         Pos2::new(avail_rect.min.x + left_w, avail_rect.min.y),
         Vec2::new(SPLITTER_W, row_h),
     );
-    let split_resp = ui.interact(
-        split_rect,
-        state_id.with("handle"),
-        Sense::click_and_drag(),
-    );
+    let split_resp = ui
+        .interact(
+            split_rect,
+            state_id.with("handle"),
+            Sense::click_and_drag(),
+        )
+        .accessible_name("Pane resize handle");
     let active = split_resp.hovered() || split_resp.dragged();
     if active {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);

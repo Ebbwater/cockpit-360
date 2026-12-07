@@ -504,7 +504,8 @@ pub fn render_systemd(
                                             egui::TextEdit::multiline(&mut unit_txt.as_str())
                                                 .code_editor()
                                                 .desired_width(f32::INFINITY),
-                                        );
+                                        )
+                                        .accessible_name("Systemd unit file contents");
                                     });
                             }
                         } else {

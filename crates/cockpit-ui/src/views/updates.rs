@@ -140,7 +140,8 @@ pub fn render_updates(
                                     )
                                     .code_editor()
                                     .desired_width(f32::INFINITY),
-                                );
+                                )
+                                .accessible_name("Package update install log");
                             });
                     },
                 );

@@ -995,9 +995,11 @@ pub enum UiCommand {
         action: UnitAction,
     },
     DiscoverTailscale,
+    #[cfg(not(feature = "store"))]
     CheckAppUpdate {
         manual: bool,
     },
+    #[cfg(not(feature = "store"))]
     InstallAppUpdate {
         release: Box<crate::updater::ReleaseInfo>,
     },
@@ -1194,10 +1196,12 @@ pub enum UiEvent {
     TailscaleDiscovered {
         hosts: Result<Vec<crate::profiles::TailscaleHost>, String>,
     },
+    #[cfg(not(feature = "store"))]
     AppUpdateChecked {
         manual: bool,
         result: Result<crate::updater::AppUpdateStatus, String>,
     },
+    #[cfg(not(feature = "store"))]
     AppUpdateInstalled {
         version: String,
         result: Result<crate::updater::InstallTarget, String>,

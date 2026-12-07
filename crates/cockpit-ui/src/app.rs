@@ -21,10 +21,11 @@ use crate::settings::{SettingsInput, SettingsState, SettingsTab, render_settings
 use crate::theme::{
     CockpitPalette, StatusTone, ThemeId, apply_theme, clamp_text_scale, clamp_ui_scale,
 };
+#[cfg(not(feature = "store"))]
 use crate::updater::{
-    AppUpdateStatus, CURRENT_VERSION, InstallTarget, cleanup_stale_old_binary,
-    detect_install_target, relaunch_current_app,
+    AppUpdateStatus, cleanup_stale_old_binary, relaunch_current_app,
 };
+use crate::updater::{CURRENT_VERSION, InstallTarget, detect_install_target};
 use crate::views;
 use crate::widgets::{
     SplitConfig, badge_chip, card_frame, danger_button, draw_cockpit360_logo, draw_nav_icon,
@@ -95,29 +96,49 @@ pub struct CockpitApp {
 
     // Settings & App self-updater
     settings: SettingsState,
+    #[cfg(not(feature = "store"))]
     auto_check_updates: bool,
+    #[cfg(not(feature = "store"))]
     app_update_status: AppUpdateStatus,
     install_target: InstallTarget,
+    fixture_mode: bool,
 }
 
 impl CockpitApp {
     /// Creates a new `CockpitApp`, optionally immediately initiating a connection from CLI/URI args,
     /// or restoring the last open host sessions if no CLI target was passed.
     pub fn new(launch: Option<LaunchTarget>) -> Self {
-        Self::new_with_options(launch, true)
+        Self::new_with_mode(launch, true, false)
     }
 
     /// Creates a new `CockpitApp` without loading/saving `session.json` (used by tests).
     pub fn new_without_restore(launch: Option<LaunchTarget>) -> Self {
-        Self::new_with_options(launch, false)
+        Self::new_with_mode(launch, false, false)
     }
 
-    fn new_with_options(launch: Option<LaunchTarget>, allow_session_persistence: bool) -> Self {
-        cleanup_stale_old_binary();
+    /// Creates an isolated `CockpitApp` with no disk reads/writes or live Tailscale discovery.
+    #[doc(hidden)]
+    pub fn new_isolated_fixture() -> Self {
+        Self::new_with_mode(None, false, true)
+    }
+
+    fn new_with_mode(
+        launch: Option<LaunchTarget>,
+        allow_session_persistence: bool,
+        fixture_mode: bool,
+    ) -> Self {
+        #[cfg(not(feature = "store"))]
+        if !fixture_mode {
+            cleanup_stale_old_binary();
+        }
         let (event_tx, event_rx) = std_mpsc::channel();
         let repaint_ctx = Arc::new(Mutex::new(None));
         let cmd_tx = spawn_backend(event_tx, Arc::clone(&repaint_ctx));
-        let profiles = load_saved_profiles();
+        let profiles = if fixture_mode {
+            Vec::new()
+        } else {
+            load_saved_profiles()
+        };
         let saved_sessions = if allow_session_persistence {
             load_saved_sessions()
         } else {
@@ -141,6 +162,7 @@ impl CockpitApp {
         };
         let text_scale = clamp_text_scale(prefs.text_scale);
         let ui_scale = clamp_ui_scale(prefs.ui_scale);
+        #[cfg(not(feature = "store"))]
         let auto_check_updates = prefs.auto_check_updates;
         let install_target = detect_install_target();
 
@@ -179,7 +201,7 @@ impl CockpitApp {
             persist_sessions: allow_session_persistence,
             restore_on_startup: saved_sessions.restore_on_startup,
             tailscale_hosts: Vec::new(),
-            tailscale_loading: true,
+            tailscale_loading: !fixture_mode,
             tailscale_error: None,
             draft_tailscale_user: String::new(),
             show_command_palette: false,
@@ -191,13 +213,20 @@ impl CockpitApp {
             last_process_poll: Instant::now(),
             terminal_focused: false,
             settings: SettingsState::new(ui_scale),
+            #[cfg(not(feature = "store"))]
             auto_check_updates,
+            #[cfg(not(feature = "store"))]
             app_update_status: AppUpdateStatus::Idle,
             install_target,
+            fixture_mode,
         };
 
-        let _ = app.cmd_tx.send(UiCommand::DiscoverTailscale);
-        if app.auto_check_updates
+        if !fixture_mode {
+            let _ = app.cmd_tx.send(UiCommand::DiscoverTailscale);
+        }
+        #[cfg(not(feature = "store"))]
+        if !fixture_mode
+            && app.auto_check_updates
             && !cfg!(test)
             && std::env::var_os("COCKPIT360_NO_UPDATE_CHECK").is_none()
         {
@@ -317,7 +346,10 @@ impl CockpitApp {
             text_scale: self.text_scale,
             ui_scale: self.ui_scale,
             terminal_font_size: self.terminal_font_size,
+            #[cfg(not(feature = "store"))]
             auto_check_updates: self.auto_check_updates,
+            #[cfg(feature = "store")]
+            auto_check_updates: true,
         });
     }
 
@@ -352,6 +384,7 @@ impl CockpitApp {
 
     fn open_updates_in_settings(&mut self) {
         self.open_settings(SettingsTab::Updates);
+        #[cfg(not(feature = "store"))]
         if matches!(
             self.app_update_status,
             AppUpdateStatus::Idle | AppUpdateStatus::Error(_)
@@ -438,10 +471,65 @@ impl CockpitApp {
         (!raw.is_empty()).then(|| raw.clone())
     }
 
+    /// Populates a pre-built host session for isolated headless UI tests and screenshots.
+    #[doc(hidden)]
+    pub fn set_fixture_session(&mut self, mut session: HostSessionState) {
+        let id = if session.id == 0 {
+            self.next_session_id
+        } else {
+            session.id
+        };
+        self.next_session_id = self.next_session_id.max(id + 1);
+        session.id = id;
+        self.sessions.retain(|existing| existing.id != id);
+        self.sessions.push(session);
+        self.active_session_id = Some(id);
+        self.show_connect_dialog = false;
+        self.settings.open = false;
+    }
+
+    /// Populates saved connection profiles and Tailscale peers for isolated fixture mode.
+    #[doc(hidden)]
+    pub fn set_fixture_profiles(
+        &mut self,
+        profiles: Vec<ConnectionProfile>,
+        tailscale_hosts: Vec<TailscaleHost>,
+    ) {
+        self.profiles = profiles;
+        self.tailscale_hosts = tailscale_hosts;
+        self.tailscale_loading = false;
+        self.tailscale_error = None;
+    }
+
+    /// Configures theme and Settings dialog state for isolated UI fixtures.
+    #[doc(hidden)]
+    pub fn set_fixture_settings(&mut self, open: bool, tab: SettingsTab) {
+        self.settings.open = open;
+        self.settings.bring_to_front = open;
+        self.settings.active_tab = tab;
+    }
+
+    /// Configures Quick Jump palette visibility and query for isolated UI fixtures.
+    #[doc(hidden)]
+    pub fn set_fixture_quick_jump(&mut self, open: bool, query: &str) {
+        self.show_command_palette = open;
+        self.command_palette_bring_to_front = open;
+        self.command_query = query.to_owned();
+    }
+
+    /// Switches the active theme and refreshes the derived palette in fixture mode.
+    #[doc(hidden)]
+    pub fn set_fixture_theme(&mut self, theme: ThemeId) {
+        self.set_theme(theme);
+    }
+
     fn drain_events(&mut self) {
         while let Ok(ev) = self.event_rx.try_recv() {
             match ev {
                 UiEvent::TailscaleDiscovered { hosts } => {
+                    if self.fixture_mode {
+                        continue;
+                    }
                     self.tailscale_loading = false;
                     match hosts {
                         Ok(list) => {
@@ -1066,6 +1154,7 @@ impl CockpitApp {
                         s.tailscale_plugin = state;
                     }
                 }
+                #[cfg(not(feature = "store"))]
                 UiEvent::AppUpdateChecked { manual, result } => {
                     self.app_update_status = match result {
                         Ok(status) => status,
@@ -1078,6 +1167,7 @@ impl CockpitApp {
                         }
                     };
                 }
+                #[cfg(not(feature = "store"))]
                 UiEvent::AppUpdateInstalled { version, result } => {
                     self.app_update_status = match result {
                         Ok(target) => AppUpdateStatus::Installed { version, target },
@@ -1093,6 +1183,9 @@ impl CockpitApp {
     }
 
     fn poll_active_host(&mut self, ctx: &egui::Context) {
+        if self.fixture_mode {
+            return;
+        }
         if let Some(id) = self.active_session_id
             && let Some(s) = self.sessions.iter().find(|s| s.id == id)
             && s.phase == ConnectionPhase::Connected
@@ -1237,6 +1330,11 @@ impl CockpitApp {
                         self.show_connect_dialog = true;
                     }
 
+                    let min_right_w = if self.active_session_id.is_some() {
+                        600.0
+                    } else {
+                        420.0
+                    } * self.palette.text_scale.max(1.0);
                     let mut show_controls = |ui: &mut egui::Ui| {
                         if let Some(id) = self.active_session_id
                             && self
@@ -1253,23 +1351,33 @@ impl CockpitApp {
                         {
                             toggle_drawer = true;
                         }
-                        let (upd_label, upd_color) = match &self.app_update_status {
+                        #[cfg(not(feature = "store"))]
+                        let (upd_label, upd_color, upd_tip) = match &self.app_update_status {
                             AppUpdateStatus::Available(rel) => (
                                 format!("Update v{}", rel.version),
                                 self.palette.accent,
+                                "Open version & app updater in Settings",
                             ),
                             AppUpdateStatus::Installed { version, .. } => (
                                 format!("Restart v{version}"),
                                 self.palette.success,
+                                "Open version & app updater in Settings",
                             ),
                             _ => (
                                 format!("v{CURRENT_VERSION}"),
                                 self.palette.masthead_muted,
+                                "Open version & app updater in Settings",
                             ),
                         };
+                        #[cfg(feature = "store")]
+                        let (upd_label, upd_color, upd_tip) = (
+                            format!("v{CURRENT_VERSION}"),
+                            self.palette.masthead_muted,
+                            "Open version & build info in Settings",
+                        );
                         if ui
                             .small_button(RichText::new(upd_label).color(upd_color).strong())
-                            .on_hover_text("Open version & app updater in Settings")
+                            .on_hover_text(upd_tip)
                             .clicked()
                         {
                             self.open_updates_in_settings();
@@ -1343,7 +1451,7 @@ impl CockpitApp {
                         }
                     };
 
-                    if ui.available_width() >= 420.0 {
+                    if ui.available_size_before_wrap().x >= min_right_w {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), show_controls);
                     } else {
                         show_controls(ui);
@@ -1521,19 +1629,6 @@ impl CockpitApp {
                                                 .labelled_by(pass_lbl.id);
                                                 ui.end_row();
 
-                                                ui.label("");
-                                                ui.checkbox(
-                                                    &mut self.draft_use_native_ssh,
-                                                    "Use built-in Rust SSH (bypass system ssh)",
-                                                );
-                                                ui.end_row();
-
-                                                ui.label("");
-                                                ui.checkbox(
-                                                    &mut self.draft_remember_password,
-                                                    "Remember password (OS keychain)",
-                                                );
-                                                ui.end_row();
                                             }
                                             TransportKind::WebSocket => {
                                                 let url_lbl = ui.label("URL:");
@@ -1573,19 +1668,6 @@ impl CockpitApp {
                                                 }
                                                 ui.end_row();
 
-                                                ui.label("");
-                                                ui.checkbox(
-                                                    &mut self.draft_accept_invalid_certs,
-                                                    "Accept self-signed TLS certs",
-                                                );
-                                                ui.end_row();
-
-                                                ui.label("");
-                                                ui.checkbox(
-                                                    &mut self.draft_remember_password,
-                                                    "Remember password (OS keychain)",
-                                                );
-                                                ui.end_row();
                                             }
                                             TransportKind::Local => {
                                                 ui.label("Command:");
@@ -1595,7 +1677,31 @@ impl CockpitApp {
                                         }
                                     });
 
-                                ui.add_space(8.0);
+                                ui.add_space(6.0);
+                                match self.draft_transport {
+                                    TransportKind::Ssh => {
+                                        ui.checkbox(
+                                            &mut self.draft_use_native_ssh,
+                                            "Use built-in Rust SSH (bypass system ssh)",
+                                        );
+                                        ui.checkbox(
+                                            &mut self.draft_remember_password,
+                                            "Remember password (OS keychain)",
+                                        );
+                                    }
+                                    TransportKind::WebSocket => {
+                                        ui.checkbox(
+                                            &mut self.draft_accept_invalid_certs,
+                                            "Accept self-signed TLS certs",
+                                        );
+                                        ui.checkbox(
+                                            &mut self.draft_remember_password,
+                                            "Remember password (OS keychain)",
+                                        );
+                                    }
+                                    TransportKind::Local => {}
+                                }
+                                ui.add_space(2.0);
                                 ui.checkbox(&mut self.draft_save_profile, "Save to profiles");
                                 ui.add_space(8.0);
 
@@ -2196,6 +2302,7 @@ impl CockpitApp {
             Unit(String, String),
             Plugin(String),
             OpenSettings,
+            #[cfg(not(feature = "store"))]
             CheckAppUpdate,
         }
 
@@ -2221,11 +2328,13 @@ impl CockpitApp {
                 safe_bounds.top() + 14.0,
             ))
             .show(ctx, |ui| {
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.command_query)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Jump to page, systemd unit, plugin, or setting..."),
-                );
+                let resp = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.command_query)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Jump to page, systemd unit, plugin, or setting..."),
+                    )
+                    .accessible_name("Quick Jump filter");
                 resp.request_focus();
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.show_command_palette = false;
@@ -2237,15 +2346,18 @@ impl CockpitApp {
                     .id_salt("cmd_palette_scroll")
                     .max_height(320.0)
                     .show(ui, |ui| {
+                        #[cfg(feature = "store")]
+                        let settings_jump_label = "[App] Open Settings (Themes, Scale & Version)";
+                        #[cfg(not(feature = "store"))]
+                        let settings_jump_label = "[App] Open Settings (Themes, Scale & Updates)";
                         if (needle.is_empty()
                             || "open settings themes scale".contains(&needle)
                             || "settings".contains(&needle))
-                            && ui
-                                .selectable_label(false, "[App] Open Settings (Themes, Scale & Updates)")
-                                .clicked()
+                            && ui.selectable_label(false, settings_jump_label).clicked()
                         {
                             jump = Some(PaletteJump::OpenSettings);
                         }
+                        #[cfg(not(feature = "store"))]
                         if (needle.is_empty() || "check cockpit 360 updates".contains(&needle))
                             && ui
                                 .selectable_label(false, "[App] Check for Cockpit 360 Updates")
@@ -2355,6 +2467,7 @@ impl CockpitApp {
                 PaletteJump::OpenSettings => {
                     self.open_settings(SettingsTab::Themes);
                 }
+                #[cfg(not(feature = "store"))]
                 PaletteJump::CheckAppUpdate => {
                     self.open_updates_in_settings();
                 }
@@ -3101,8 +3214,10 @@ impl CockpitApp {
                 terminal_font_size: self.terminal_font_size,
                 sidebar_open: self.sidebar_open,
                 restore_on_startup: self.restore_on_startup,
+                #[cfg(not(feature = "store"))]
                 auto_check_updates: self.auto_check_updates,
                 install_target: &self.install_target,
+                #[cfg(not(feature = "store"))]
                 app_update_status: &self.app_update_status,
             },
         );
@@ -3144,6 +3259,7 @@ impl CockpitApp {
             self.restore_on_startup = restore;
             self.persist_open_sessions();
         }
+        #[cfg(not(feature = "store"))]
         if let Some(auto_upd) = actions.new_auto_check_updates {
             self.auto_check_updates = auto_upd;
             prefs_dirty = true;
@@ -3167,32 +3283,35 @@ impl CockpitApp {
             self.persist_preferences();
         }
 
-        if actions.check_updates_now
-            && !matches!(
-                self.app_update_status,
-                AppUpdateStatus::Checking | AppUpdateStatus::Downloading { .. }
-            )
+        #[cfg(not(feature = "store"))]
         {
-            self.app_update_status = AppUpdateStatus::Checking;
-            let _ = self
-                .cmd_tx
-                .send(UiCommand::CheckAppUpdate { manual: true });
-        }
-        if let Some(rel) = actions.install_update {
-            self.app_update_status = AppUpdateStatus::Downloading {
-                version: rel.version.clone(),
-            };
-            let _ = self.cmd_tx.send(UiCommand::InstallAppUpdate {
-                release: Box::new(rel),
-            });
-        }
-        if actions.relaunch_app {
-            match relaunch_current_app() {
-                Ok(()) => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                Err(err) => {
-                    self.app_update_status = AppUpdateStatus::Error(err);
+            if actions.check_updates_now
+                && !matches!(
+                    self.app_update_status,
+                    AppUpdateStatus::Checking | AppUpdateStatus::Downloading { .. }
+                )
+            {
+                self.app_update_status = AppUpdateStatus::Checking;
+                let _ = self
+                    .cmd_tx
+                    .send(UiCommand::CheckAppUpdate { manual: true });
+            }
+            if let Some(rel) = actions.install_update {
+                self.app_update_status = AppUpdateStatus::Downloading {
+                    version: rel.version.clone(),
+                };
+                let _ = self.cmd_tx.send(UiCommand::InstallAppUpdate {
+                    release: Box::new(rel),
+                });
+            }
+            if actions.relaunch_app {
+                match relaunch_current_app() {
+                    Ok(()) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Err(err) => {
+                        self.app_update_status = AppUpdateStatus::Error(err);
+                    }
                 }
             }
         }

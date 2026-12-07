@@ -21,19 +21,29 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Shell script syntax check
+      - name: Shell script syntax & MSIX gate checks
         run: |
           bash -n deploy/mac/package.sh
           bash -n deploy/mac/install.sh
           bash -n deploy/linux/package-deb.sh
           bash -n deploy/linux/package-appimage.sh
           bash -n deploy/windows/cross-build.sh
+          bash -n deploy/windows/msix/bootstrap-makemsix.sh
+          bash -n deploy/windows/msix/package-msix.sh
+          bash -n deploy/windows/msix/test-sdk-digest.sh
+          bash -n deploy/windows/msix/test-sdk-config.sh
+          bash deploy/windows/msix/test-sdk-digest.sh
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
 
+      - name: Run Store feature tests
+        run: cargo test -p cockpit-ui --features store --locked
+
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --workspace --all-targets --features store --locked -- -D warnings
 
       - name: Check pure-Rust russh transport feature
         run: cargo check -p cockpit-transport --features russh --locked
@@ -60,3 +70,13 @@ jobs:
 
       - name: Check embedded wry WebView feature
         run: cargo check -p cockpit-ui --features webview --locked
+
+      - name: Check Microsoft Store feature
+        run: cargo check -p cockpit-ui --features store --locked
+
+      - name: Run Windows MSIX PowerShell tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File deploy/windows/msix/test-resolve-signtool.ps1
+          pwsh -NoProfile -File deploy/windows/msix/test-wack-cert.ps1

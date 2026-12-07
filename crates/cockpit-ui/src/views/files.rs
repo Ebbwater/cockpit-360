@@ -13,24 +13,20 @@ pub fn render_files(
     session: &mut HostSessionState,
     cmds: &mut Vec<UiCommand>,
 ) {
-    let files_hdr = ui
-        .vertical(|ui| {
-            page_header(
-                ui,
-                palette,
-                "Remote Files (fsread1 / fswatch1 / fsreplace1)",
-                "Browse remote directories over fslist1 and edit files atomically with live change watching",
-                |ui| {
-                    if session.file_dirty {
-                        status_pill(ui, palette, "Unsaved changes", StatusTone::Warning);
-                    }
-                    if let Some(tag) = &session.file_tag {
-                        badge_chip(ui, palette, &format!("tag {tag}"), StatusTone::Neutral);
-                    }
-                },
-            );
-        })
-        .response;
+    page_header(
+        ui,
+        palette,
+        "Remote Files (fsread1 / fswatch1 / fsreplace1)",
+        "Browse remote directories over fslist1 and edit files atomically with live change watching",
+        |ui| {
+            if session.file_dirty {
+                status_pill(ui, palette, "Unsaved changes", StatusTone::Warning);
+            }
+            if let Some(tag) = &session.file_tag {
+                badge_chip(ui, palette, &format!("tag {tag}"), StatusTone::Neutral);
+            }
+        },
+    );
 
     // Bookmarks & Directory bar
     card_frame(palette).show(ui, |ui| {
@@ -60,7 +56,8 @@ pub fn render_files(
                 egui::TextEdit::singleline(&mut session.dir_path)
                     .desired_width(240.0)
                     .hint_text("/path/to/directory"),
-            );
+            )
+            .accessible_name("Directory path");
             if ui.button("Open Dir").clicked() {
                 session.dir_loading = true;
                 cmds.push(UiCommand::ListDir {
@@ -101,7 +98,8 @@ pub fn render_files(
                             egui::TextEdit::singleline(&mut session.dir_filter)
                                 .desired_width(130.0)
                                 .hint_text("Filter"),
-                        );
+                        )
+                        .accessible_name("Filter directory entries");
                     },
                     |ui| {
                         ui.horizontal_wrapped(|ui| {
@@ -109,7 +107,8 @@ pub fn render_files(
                                 egui::TextEdit::singleline(&mut session.new_file_name)
                                     .desired_width(140.0)
                                     .hint_text("new_file_or_dir"),
-                            );
+                            )
+                            .accessible_name("New file or folder name");
                             let name_ok = !session.new_file_name.trim().is_empty()
                                 && !session.new_file_name.contains('/');
                             ui.add_enabled_ui(name_ok, |ui| {
@@ -258,7 +257,8 @@ pub fn render_files(
                                 egui::TextEdit::singleline(&mut session.file_rename_to)
                                     .desired_width(130.0)
                                     .hint_text("new name or path"),
-                            );
+                            )
+                            .accessible_name("Rename target");
                             if ui.small_button("Rename").clicked()
                                 && !target_path.is_empty()
                                 && !session.file_rename_to.trim().is_empty()
@@ -280,7 +280,8 @@ pub fn render_files(
                                 egui::TextEdit::singleline(&mut session.file_chmod_input)
                                     .desired_width(58.0)
                                     .hint_text("0644"),
-                            );
+                            )
+                            .accessible_name("Permissions mode");
                             if ui.small_button("Chmod").clicked()
                                 && !target_path.is_empty()
                                 && !session.file_chmod_input.trim().is_empty()
@@ -308,7 +309,8 @@ pub fn render_files(
                                 egui::TextEdit::singleline(&mut session.file_transfer_local_path)
                                     .desired_width(175.0)
                                     .hint_text("~/Downloads/file.txt"),
-                            );
+                            )
+                            .accessible_name("Local file transfer path");
                             let local_ready = !session.file_transfer_local_path.trim().is_empty();
                             ui.add_enabled_ui(local_ready, |ui| {
                                 if ui.small_button("Upload").clicked() {
@@ -403,7 +405,7 @@ pub fn render_files(
                                             .desired_width(f32::INFINITY)
                                             .desired_rows(desired_rows),
                                     )
-                                    .labelled_by(files_hdr.id);
+                                    .accessible_name("Remote file editor");
                                 if resp.changed() {
                                     session.file_dirty = true;
                                 }

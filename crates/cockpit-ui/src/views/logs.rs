@@ -361,7 +361,8 @@ fn render_journal_inspector(
                         egui::TextEdit::multiline(&mut entry.raw_json.as_str())
                             .code_editor()
                             .desired_width(f32::INFINITY),
-                    );
+                    )
+                    .accessible_name("Journal entry raw JSON");
                 });
         },
     );

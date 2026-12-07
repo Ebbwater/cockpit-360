@@ -1866,10 +1866,12 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                 }),
             }
         }
+        #[cfg(not(feature = "store"))]
         UiCommand::CheckAppUpdate { manual } => {
             let result = crate::updater::check_for_update().await;
             state.emit(UiEvent::AppUpdateChecked { manual, result });
         }
+        #[cfg(not(feature = "store"))]
         UiCommand::InstallAppUpdate { release } => {
             let version = release.version.clone();
             let result = crate::updater::download_and_install_update(&release).await;

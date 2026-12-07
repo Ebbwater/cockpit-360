@@ -324,7 +324,8 @@ pub fn render_accounts(
                                 egui::TextEdit::singleline(&mut session.draft_ssh_key_input)
                                     .desired_width(220.0)
                                     .hint_text("ssh-ed25519 AAAA... comment"),
-                            );
+                            )
+                            .accessible_name("Public SSH key");
                             if primary_button(ui, palette, "Add Key").clicked()
                                 && !session.draft_ssh_key_input.trim().is_empty()
                             {
@@ -381,17 +382,20 @@ fn render_account_modals(
                     .num_columns(2)
                     .spacing([10.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Full Name:");
-                        ui.text_edit_singleline(&mut session.draft_new_fullname);
+                        let fn_lbl = ui.label("Full Name:");
+                        ui.text_edit_singleline(&mut session.draft_new_fullname)
+                            .labelled_by(fn_lbl.id);
                         ui.end_row();
-                        ui.label("Username:");
-                        ui.text_edit_singleline(&mut session.draft_new_username);
+                        let un_lbl = ui.label("Username:");
+                        ui.text_edit_singleline(&mut session.draft_new_username)
+                            .labelled_by(un_lbl.id);
                         ui.end_row();
-                        ui.label("Password:");
+                        let pw_lbl = ui.label("Password:");
                         ui.add(
                             egui::TextEdit::singleline(&mut session.draft_new_password)
                                 .password(true),
-                        );
+                        )
+                        .labelled_by(pw_lbl.id);
                         ui.end_row();
                         ui.label("");
                         ui.checkbox(&mut session.draft_new_admin, "Server administrator (sudo)");
@@ -438,10 +442,11 @@ fn render_account_modals(
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("New Password:");
+                    let npw_lbl = ui.label("New Password:");
                     ui.add(
                         egui::TextEdit::singleline(&mut session.draft_passwd_value).password(true),
-                    );
+                    )
+                    .labelled_by(npw_lbl.id);
                 });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {

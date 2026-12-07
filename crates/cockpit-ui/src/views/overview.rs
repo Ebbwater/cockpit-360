@@ -638,7 +638,8 @@ fn render_hardware_subview(
                         egui::TextEdit::singleline(&mut session.hardware.pci_filter)
                             .desired_width(180.0)
                             .hint_text("Filter PCI devices"),
-                    );
+                    )
+                    .accessible_name("Filter PCI devices");
                 },
                 |ui| {
                     hscroll_table(ui, "hw_pci_hscroll", |ui| {
@@ -738,12 +739,13 @@ fn render_hostname_timezone_modals(
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("IANA Timezone:");
+                    let tz_lbl = ui.label("IANA Timezone:");
                     ui.add(
                         egui::TextEdit::singleline(&mut session.edit_timezone)
                             .hint_text("e.g. America/Los_Angeles or UTC")
                             .desired_width(220.0),
-                    );
+                    )
+                    .labelled_by(tz_lbl.id);
                 });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {

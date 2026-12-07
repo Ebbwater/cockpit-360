@@ -121,7 +121,9 @@ fn render_terminal_body(
                 for (idx, (label, _)) in SHELL_OPTIONS.iter().enumerate() {
                     ui.selectable_value(&mut active_shell_choice, idx, *label);
                 }
-            });
+            })
+            .response
+            .accessible_name("Terminal shell");
 
             let chosen_shell = SHELL_OPTIONS[active_shell_choice].1.map(str::to_owned);
 

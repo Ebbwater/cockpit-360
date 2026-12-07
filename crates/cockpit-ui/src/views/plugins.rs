@@ -116,7 +116,8 @@ pub fn render_plugins(
             egui::TextEdit::singleline(&mut session.plugins_filter)
                 .desired_width(200.0)
                 .hint_text("Search plugins"),
-        );
+        )
+        .accessible_name("Search plugins");
         if let Some(base) = &session.plugin_proxy_url {
             status_pill(ui, palette, &format!("Proxy {base}"), StatusTone::Success);
         }
@@ -550,7 +551,8 @@ fn render_processes_plugin(
                     egui::TextEdit::singleline(&mut session.processes_filter)
                         .desired_width(210.0)
                         .hint_text("Filter by command or user"),
-                );
+                )
+                .accessible_name("Filter processes");
                 ui.small(format!("{} total", session.processes.len()));
                 if let Some(pid) = session.selected_pid
                     && let Some(row) = session.processes.iter().find(|r| r.pid == pid)

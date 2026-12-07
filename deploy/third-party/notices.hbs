@@ -1,0 +1,28 @@
+Cockpit 360 third-party notices
+==============================
+
+This file lists the crates compiled into Cockpit 360, with the license each
+carries, followed by the full text of every license — as those licenses require.
+Cockpit 360 itself is dual-licensed under MIT OR Apache-2.0; both texts live
+in LICENSE-MIT and LICENSE-APACHE in the repository and beside the Windows
+executable. The fonts compiled in by epaint are covered by OFL-1.1 and the
+Ubuntu Font Licence below.
+
+Generated from Cargo.lock with cargo-about; the configuration and template live
+in deploy/third-party/. Regenerate this file in the same commit as any
+dependency change.
+
+Crates
+--------------------------------------------------------------------------------
+{{#each crates}}
+- {{package.name}} {{package.version}} ({{license}})
+{{/each}}
+
+License texts
+--------------------------------------------------------------------------------
+{{#each overview}}
+### {{{name}}}
+
+{{{text}}}
+
+{{/each}}

@@ -350,12 +350,14 @@ pub fn render_storage(
                                         egui::TextEdit::singleline(&mut session.mount_target_input)
                                             .desired_width(180.0)
                                             .hint_text("/mnt/data"),
-                                    );
+                                    )
+                                    .accessible_name("Mountpoint path");
                                     ui.add(
                                         egui::TextEdit::singleline(&mut session.mount_options_input)
                                             .desired_width(120.0)
                                             .hint_text("options (opt)"),
-                                    );
+                                    )
+                                    .accessible_name("Mount options");
                                     if primary_button(ui, palette, "Mount Device").clicked() {
                                         cmds.push(UiCommand::MountDevice {
                                             session_id: session.id,
@@ -490,17 +492,20 @@ pub fn render_storage(
                                 egui::TextEdit::singleline(&mut session.mount_source_input)
                                     .desired_width(180.0)
                                     .hint_text("/dev/sdb1 or UUID=..."),
-                            );
+                            )
+                            .accessible_name("Mount source device or UUID");
                             ui.add(
                                 egui::TextEdit::singleline(&mut session.mount_target_input)
                                     .desired_width(180.0)
                                     .hint_text("/mnt/data"),
-                            );
+                            )
+                            .accessible_name("Mountpoint target");
                             ui.add(
                                 egui::TextEdit::singleline(&mut session.mount_options_input)
                                     .desired_width(130.0)
                                     .hint_text("options (e.g. defaults,ro)"),
-                            );
+                            )
+                            .accessible_name("Mount options");
                             let ready = !session.mount_source_input.trim().is_empty()
                                 && session.mount_target_input.trim().starts_with('/');
                             ui.add_enabled_ui(ready, |ui| {

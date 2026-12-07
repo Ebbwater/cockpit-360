@@ -34,8 +34,25 @@ fn app_update_modal_opens_from_masthead() {
     let ver_btn = format!("v{}", env!("CARGO_PKG_VERSION"));
     harness.get_by_label(&ver_btn).click();
     harness.run_steps(2);
-    assert!(harness.query_by_label("Cockpit 360 Updates").is_some());
-    assert!(harness.query_by_label("Releases Page").is_some());
+    assert!(harness.query_by_label("Version & Build").is_some());
+    #[cfg(not(feature = "store"))]
+    {
+        assert!(harness.query_by_label("Cockpit 360 Updates").is_some());
+        assert!(harness.query_by_label("Releases Page").is_some());
+    }
+    #[cfg(feature = "store")]
+    {
+        assert!(
+            harness
+                .query_all_by_label("Microsoft Store (MSIX)")
+                .next()
+                .is_some()
+        );
+        assert!(harness.query_by_label("Microsoft Store Updates").is_some());
+        assert!(harness.query_by_label("Cockpit 360 Updates").is_none());
+        assert!(harness.query_by_label("Releases Page").is_none());
+        assert!(harness.query_by_label("Check Now").is_none());
+    }
 }
 
 #[test]
@@ -725,13 +742,26 @@ fn settings_panel_switches_themes_text_size_app_scale_and_updates() {
             .is_some()
     );
 
-    // Version & Updates tab
-    harness.get_by_label("Version & Updates").click();
-    harness.run_steps(2);
-    assert!(harness.query_by_label("Version & Build").is_some());
-    assert!(harness.query_by_label("Cockpit 360 Updates").is_some());
-    assert!(harness.query_by_label("Copy Version Info").is_some());
-    assert!(harness.query_by_label("Releases Page").is_some());
+    // Version & Updates / Version tab
+    #[cfg(feature = "store")]
+    {
+        harness.get_by_label("Version").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Version & Build").is_some());
+        assert!(harness.query_by_label("Microsoft Store Updates").is_some());
+        assert!(harness.query_by_label("Copy Version Info").is_some());
+        assert!(harness.query_by_label("Cockpit 360 Updates").is_none());
+        assert!(harness.query_by_label("Releases Page").is_none());
+    }
+    #[cfg(not(feature = "store"))]
+    {
+        harness.get_by_label("Version & Updates").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Version & Build").is_some());
+        assert!(harness.query_by_label("Cockpit 360 Updates").is_some());
+        assert!(harness.query_by_label("Copy Version Info").is_some());
+        assert!(harness.query_by_label("Releases Page").is_some());
+    }
 
     harness.get_by_label("Done").click();
     harness.run_steps(2);
@@ -748,9 +778,17 @@ fn settings_accessible_on_compact_window_and_via_quick_jump() {
     harness.get_by_label("Search (Ctrl+K)").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("Quick Jump (Ctrl+K)").is_some());
-    harness
-        .get_by_label("[App] Open Settings (Themes, Scale & Updates)")
-        .click();
+    #[cfg(feature = "store")]
+    let settings_label = "[App] Open Settings (Themes, Scale & Version)";
+    #[cfg(not(feature = "store"))]
+    let settings_label = "[App] Open Settings (Themes, Scale & Updates)";
+    #[cfg(feature = "store")]
+    assert!(
+        harness
+            .query_by_label("[App] Check for Cockpit 360 Updates")
+            .is_none()
+    );
+    harness.get_by_label(settings_label).click();
     harness.run_steps(2);
 
     let settings_rect = harness.get_by_label("Cockpit 360 Settings").rect();
@@ -758,4 +796,45 @@ fn settings_accessible_on_compact_window_and_via_quick_jump() {
         settings_rect.max.x <= 580.0 && settings_rect.max.y <= 440.0,
         "expected Settings modal constrained within 580x440 viewport: {settings_rect:?}"
     );
+}
+
+#[cfg(feature = "store")]
+#[test]
+fn store_build_renders_no_updater_controls() {
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1200.0, 800.0))
+        .build_eframe(|_| CockpitApp::new_without_restore(None));
+
+    harness.run_steps(2);
+    harness.get_by_label("Search (Ctrl+K)").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("[App] Check for Cockpit 360 Updates")
+            .is_none()
+    );
+    harness
+        .get_by_label("[App] Open Settings (Themes, Scale & Version)")
+        .click();
+    harness.run_steps(2);
+
+    assert!(harness.query_by_label("Version").is_some());
+    harness.get_by_label("Version").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Version & Build").is_some());
+    assert!(
+        harness
+            .query_all_by_label("Microsoft Store (MSIX)")
+            .next()
+            .is_some()
+    );
+    assert!(harness.query_by_label("Microsoft Store Updates").is_some());
+    assert!(
+        harness
+            .query_all_by_label_contains("Check for updates")
+            .next()
+            .is_none()
+    );
+    assert!(harness.query_by_label("Releases Page").is_none());
+    assert!(harness.query_by_label("Check Now").is_none());
 }

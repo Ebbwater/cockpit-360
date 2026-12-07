@@ -16,6 +16,10 @@ russh = ["cockpit-transport/russh"]
 # Optional sandboxed WebView window for legacy Cockpit HTML/JS plugins.
 # On Linux this requires WebKitGTK development libraries at compile time.
 webview = ["dep:wry", "dep:winit", "dep:gtk"]
+# Microsoft Store MSIX build: disables the built-in GitHub updater because
+# Microsoft Store packages are updated by Store/App Installer and fail Store
+# certification if they download and execute updates from external servers.
+store = []
 
 [dependencies]
 anyhow.workspace = true
