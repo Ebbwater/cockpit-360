@@ -251,7 +251,8 @@ async fn ssh_tunnel_via_stdio_wrapper_handshake_and_dbus() {
         let logged = std::fs::read_to_string(&args_log).unwrap();
         let lines: Vec<&str> = logged.lines().collect();
         assert!(lines.contains(&"-T"));
-        assert!(lines.contains(&"StrictHostKeyChecking=accept-new"));
+        assert!(!lines.iter().any(|l| l.starts_with("StrictHostKeyChecking=")));
+        assert!(!lines.iter().any(|l| l.starts_with("ConnectTimeout=")));
         assert!(lines.contains(&"-p"));
         assert!(lines.contains(&"2222"));
         assert!(lines.contains(&"alice@example-host"));
@@ -266,6 +267,30 @@ async fn ssh_tunnel_via_stdio_wrapper_handshake_and_dbus() {
 async fn empty_ssh_target_is_rejected() {
     let err = connect_ssh(SshConfig::new("   ")).await;
     assert!(err.is_err());
+}
+
+#[test]
+fn ssh_args_do_not_override_user_config() {
+    let config = cockpit_transport::ssh::SshConfig::new("example.invalid");
+    let args = cockpit_transport::ssh::ssh_command_args(&config);
+    assert!(!args.iter().any(|a| a.starts_with("StrictHostKeyChecking=")));
+    assert!(!args.iter().any(|a| a.starts_with("ConnectTimeout=")));
+    assert!(!args.iter().any(|a| a == "-o"));
+    assert!(args.iter().any(|a| a == "-T"));
+
+    let mut batch_cfg = cockpit_transport::ssh::SshConfig::new("example.invalid");
+    batch_cfg.batch_mode = true;
+    let batch_args = cockpit_transport::ssh::ssh_command_args(&batch_cfg);
+    assert!(!batch_args.iter().any(|a| a.starts_with("StrictHostKeyChecking=")));
+    assert!(!batch_args.iter().any(|a| a.starts_with("ConnectTimeout=")));
+    assert!(batch_args.iter().any(|a| a == "BatchMode=yes"));
+
+    let mut explicit_cfg = cockpit_transport::ssh::SshConfig::new("example.invalid");
+    explicit_cfg.connect_timeout_secs = 30;
+    explicit_cfg.strict_host_key_checking = Some("yes".to_owned());
+    let explicit_args = cockpit_transport::ssh::ssh_command_args(&explicit_cfg);
+    assert!(explicit_args.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+    assert!(explicit_args.iter().any(|a| a == "ConnectTimeout=30"));
 }
 
 #[test]

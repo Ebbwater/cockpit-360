@@ -29,11 +29,11 @@ pub struct SshConfig {
     pub ssh_binary: String,
     /// Additional raw SSH CLI arguments.
     pub extra_args: Vec<String>,
-    /// TCP connection timeout in seconds (`-o ConnectTimeout=...`).
+    /// Optional TCP connection timeout in seconds (`-o ConnectTimeout=...`; `0` omits it to honor OpenSSH config).
     pub connect_timeout_secs: u64,
     /// Disable interactive SSH prompts (`-o BatchMode=yes`).
     pub batch_mode: bool,
-    /// OpenSSH `StrictHostKeyChecking` policy (defaults to `Some("accept-new")`).
+    /// Optional OpenSSH `StrictHostKeyChecking` policy (defaults to `None`, honoring `~/.ssh/config`).
     pub strict_host_key_checking: Option<String>,
 }
 
@@ -47,11 +47,45 @@ impl SshConfig {
             bridge_command: "cockpit-bridge".to_owned(),
             ssh_binary: "ssh".to_owned(),
             extra_args: Vec::new(),
-            connect_timeout_secs: 15,
+            connect_timeout_secs: 0,
             batch_mode: false,
-            strict_host_key_checking: Some("accept-new".to_owned()),
+            strict_host_key_checking: None,
         }
     }
+}
+
+/// Builds the OpenSSH CLI argument vector for `config` without overriding `~/.ssh/config` defaults.
+pub fn ssh_command_args(config: &SshConfig) -> Vec<String> {
+    let mut args = vec!["-T".to_owned()];
+    if config.connect_timeout_secs > 0 {
+        args.push("-o".to_owned());
+        args.push(format!("ConnectTimeout={}", config.connect_timeout_secs));
+    }
+    if let Some(policy) = config
+        .strict_host_key_checking
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        args.push("-o".to_owned());
+        args.push(format!("StrictHostKeyChecking={policy}"));
+    }
+    if config.batch_mode {
+        args.push("-o".to_owned());
+        args.push("BatchMode=yes".to_owned());
+    }
+    if let Some(port) = config.port {
+        args.push("-p".to_owned());
+        args.push(port.to_string());
+    }
+    if let Some(identity) = &config.identity_file {
+        args.push("-i".to_owned());
+        args.push(identity.to_string_lossy().into_owned());
+    }
+    args.extend(config.extra_args.iter().cloned());
+    args.push(config.target.trim().to_owned());
+    args.push(config.bridge_command.clone());
+    args
 }
 
 /// Connects to a remote host by spawning `ssh -T <target> cockpit-bridge` and wrapping
@@ -60,32 +94,13 @@ impl SshConfig {
 /// Automatically respects `~/.ssh/config`, SSH agents, and Tailscale SSH without
 /// requiring any custom server-side daemon or open ports beyond SSH.
 pub async fn connect_ssh(config: SshConfig) -> Result<CockpitSession, TransportError> {
-    let target = config.target.trim();
-    if target.is_empty() {
+    if config.target.trim().is_empty() {
         return Err(TransportError::EmptyTarget);
     }
 
     let ssh_bin = resolve_ssh_binary(&config.ssh_binary);
     let mut cmd = Command::new(&ssh_bin);
-    cmd.arg("-T")
-        .arg("-o")
-        .arg(format!("ConnectTimeout={}", config.connect_timeout_secs));
-    if let Some(policy) = &config.strict_host_key_checking {
-        cmd.arg("-o").arg(format!("StrictHostKeyChecking={policy}"));
-    }
-    if config.batch_mode {
-        cmd.arg("-o").arg("BatchMode=yes");
-    }
-    if let Some(port) = config.port {
-        cmd.arg("-p").arg(port.to_string());
-    }
-    if let Some(identity) = &config.identity_file {
-        cmd.arg("-i").arg(identity);
-    }
-    for arg in &config.extra_args {
-        cmd.arg(arg);
-    }
-    cmd.arg(target).arg(&config.bridge_command);
+    cmd.args(ssh_command_args(&config));
 
     spawn_stdio_bridge(cmd, &ssh_bin)
 }
