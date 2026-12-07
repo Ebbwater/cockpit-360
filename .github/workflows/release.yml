@@ -23,7 +23,28 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build, ad-hoc sign, and package Cockpit 360.app
+      - name: Import optional Apple Developer ID certificate
+        if: ${{ env.APPLE_CERT_PRESENT == 'true' }}
+        env:
+          APPLE_CERT_PRESENT: ${{ secrets.APPLE_SIGNING_CERT_P12 != '' }}
+          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASS="$(head -c 24 /dev/urandom | base64)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          printf '%s' "$APPLE_SIGNING_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$APPLE_SIGNING_CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+      - name: Build, sign, and package Cockpit 360.app
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_KEY_JSON: ${{ secrets.APPLE_NOTARY_KEY_JSON }}
         run: bash deploy/mac/package.sh
 
       - uses: actions/upload-artifact@v4
@@ -46,7 +67,28 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build, ad-hoc sign, and package Cockpit 360.app (x86_64)
+      - name: Import optional Apple Developer ID certificate (x86_64)
+        if: ${{ env.APPLE_CERT_PRESENT == 'true' }}
+        env:
+          APPLE_CERT_PRESENT: ${{ secrets.APPLE_SIGNING_CERT_P12 != '' }}
+          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASS="$(head -c 24 /dev/urandom | base64)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          printf '%s' "$APPLE_SIGNING_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$APPLE_SIGNING_CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+      - name: Build, sign, and package Cockpit 360.app (x86_64)
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_KEY_JSON: ${{ secrets.APPLE_NOTARY_KEY_JSON }}
         run: bash deploy/mac/package.sh --rust-target x86_64-apple-darwin
 
       - uses: actions/upload-artifact@v4
@@ -211,6 +253,27 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Generate and sign SHA256SUMS manifest
+        env:
+          SIGNING_KEY: ${{ secrets.COCKPIT360_RELEASE_SIGNING_KEY }}
+        run: |
+          (
+            cd release-assets
+            LC_ALL=C sha256sum Cockpit-360-* > SHA256SUMS
+            if [[ -n "$SIGNING_KEY" ]]; then
+              key_file="$(mktemp)"
+              pub_file="$(mktemp)"
+              sig_bin="$(mktemp)"
+              trap 'rm -f "$key_file" "$pub_file" "$sig_bin"' EXIT
+              printf '%s\n' "$SIGNING_KEY" > "$key_file"
+              openssl pkeyutl -sign -rawin -inkey "$key_file" -in SHA256SUMS | openssl base64 -A > SHA256SUMS.sig
+              echo "" >> SHA256SUMS.sig
+              openssl pkey -in "$key_file" -pubout -out "$pub_file"
+              tr -d '\r\n' < SHA256SUMS.sig | openssl base64 -d -A > "$sig_bin"
+              openssl pkeyutl -verify -rawin -pubin -inkey "$pub_file" -in SHA256SUMS -sigfile "$sig_bin"
+            fi
+          )
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

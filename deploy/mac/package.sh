@@ -2,7 +2,7 @@
 # Cockpit 360.app bundle builder for macOS (arm64 and x86_64; run ON macOS).
 #
 # Usage:
-#   bash deploy/mac/package.sh [--target-dir <dir>] [--skip-build] [--seed-profiles <path>] [--rust-target <triple>] [--asset-name <zip>]
+#   bash deploy/mac/package.sh [--target-dir <dir>] [--skip-build] [--seed-profiles <path>] [--rust-target <triple>] [--asset-name <zip>] [--sign-identity <id>]
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -21,6 +21,7 @@ SKIP_BUILD=false
 SEED_PROFILES=""
 RUST_TARGET=""
 ASSET_NAME=""
+SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target-dir)
@@ -45,6 +46,11 @@ while [[ $# -gt 0 ]]; do
     --asset-name)
       [[ $# -ge 2 ]] || { echo "--asset-name requires a filename" >&2; exit 1; }
       ASSET_NAME="$2"
+      shift 2
+      ;;
+    --sign-identity)
+      [[ $# -ge 2 ]] || { echo "--sign-identity requires an identity" >&2; exit 1; }
+      SIGN_IDENTITY="$2"
       shift 2
       ;;
     *)
@@ -138,12 +144,38 @@ cat > "$CONTENTS/Info.plist" <<EOF
 </plist>
 EOF
 
-codesign -s - --deep --force "$APP"
+if [[ -n "$SIGN_IDENTITY" && "$SIGN_IDENTITY" != "-" ]]; then
+  echo "== codesign (Developer ID: $SIGN_IDENTITY)"
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
+else
+  echo "== codesign (ad-hoc)"
+  codesign -s - --deep --force "$APP"
+fi
 codesign --verify --deep --strict "$APP"
 
 ZIP="$OUT_DIR/$ASSET_NAME"
 rm -f "$ZIP" "$ZIP.sha256"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+
+if [[ -n "$SIGN_IDENTITY" && "$SIGN_IDENTITY" != "-" ]]; then
+  if [[ -n "${APPLE_NOTARY_KEY_JSON:-}" ]]; then
+    echo "== notarize (App Store Connect API key)"
+    NOTARY_KEY_FILE="$(mktemp)"
+    printf '%s' "$APPLE_NOTARY_KEY_JSON" > "$NOTARY_KEY_FILE"
+    xcrun notarytool submit "$ZIP" --key "$NOTARY_KEY_FILE" --wait
+    rm -f "$NOTARY_KEY_FILE"
+    xcrun stapler staple "$APP"
+    rm -f "$ZIP"
+    ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+  elif [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
+    echo "== notarize (keychain profile: $APPLE_NOTARY_PROFILE)"
+    xcrun notarytool submit "$ZIP" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$APP"
+    rm -f "$ZIP"
+    ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+  fi
+fi
+
 ( cd "$OUT_DIR" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256" )
 
 unzip -tq "$ZIP" >/dev/null

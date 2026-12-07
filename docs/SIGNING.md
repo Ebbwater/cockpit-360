@@ -4,7 +4,8 @@ This document states how Cockpit 360 Windows artifacts are distributed and signe
 
 ## Summary
 
-- **GitHub Releases Windows downloads are unsigned.** `Cockpit-360-Windows-x86_64.zip` and `cockpit-360.exe` on [GitHub Releases](https://github.com/Ebbwater/cockpit-360/releases) carry no Authenticode signature. Integrity is published via `.sha256` sidecars (`SHA256SUMS` for cross-built outputs) over HTTPS.
+- **GitHub Releases integrity & detached Ed25519 manifest signing:** Direct archives on [GitHub Releases](https://github.com/Ebbwater/cockpit-360/releases) publish per-asset `.sha256` sidecars and a sorted `SHA256SUMS` manifest. `.github/workflows/release.yml` signs `SHA256SUMS` into `SHA256SUMS.sig` when `COCKPIT360_RELEASE_SIGNING_KEY` is configured in GitHub Secrets, and `updater.rs` verifies `SHA256SUMS.sig` against `RELEASE_PUBLIC_KEYS: &[[u8; 32]]` (supporting an overlap key list for rotations) once populated. Windows direct downloads remain unsigned with Authenticode.
+- **macOS optional Developer ID & notarization hook:** `deploy/mac/package.sh` and `.github/workflows/release.yml` support `APPLE_SIGNING_IDENTITY` / `APPLE_SIGNING_CERT_P12` and `APPLE_NOTARY_KEY_JSON` when provisioned in GitHub Secrets, falling back to ad-hoc signing (`codesign -s -`) until paid Apple credentials are configured.
 - **The Microsoft Store MSIX channel is signed by Microsoft.** The workflow builds and verifies an unsigned MSIX package (`Cockpit-360-<version>-x64.msix`), and Microsoft re-signs submitted packages with a Microsoft certificate during Partner Center publishing.
 - **No paid Authenticode certificate is held.** There is no OV/EV certificate or cloud HSM signing key in use for direct Windows downloads.
 

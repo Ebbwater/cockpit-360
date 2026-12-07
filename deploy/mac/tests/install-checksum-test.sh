@@ -112,3 +112,62 @@ test "$bad_rc" -ne 0
 grep -qi 'checksum' "$tmp/bad.log"
 test "$mismatch_rc" -ne 0
 grep -qi 'checksum' "$tmp/mismatch.log"
+
+# 4. Signed SHA256SUMS + SHA256SUMS.sig test via real OpenSSL Ed25519
+if command -v openssl >/dev/null && openssl genpkey -algorithm Ed25519 -out "$tmp/priv.pem" 2>/dev/null; then
+  openssl pkey -in "$tmp/priv.pem" -pubout -out "$tmp/pub.pem"
+  PUB_PEM="$(cat "$tmp/pub.pem")"
+  printf 'fake-archive' > "$tmp/real-archive"
+  if command -v sha256sum >/dev/null; then
+    REAL_HASH="$(sha256sum "$tmp/real-archive" | awk '{print $1}')"
+  else
+    REAL_HASH="$(shasum -a 256 "$tmp/real-archive" | awk '{print $1}')"
+  fi
+  printf '%s  Cockpit-360-macOS.zip\n' "$REAL_HASH" > "$tmp/SHA256SUMS"
+  openssl pkeyutl -sign -rawin -inkey "$tmp/priv.pem" -in "$tmp/SHA256SUMS" | openssl base64 -A > "$tmp/SHA256SUMS.sig"
+  printf '\n' >> "$tmp/SHA256SUMS.sig"
+
+  stub_signed="$tmp/stub-signed"
+  cp -r "$stub_good" "$stub_signed"
+  cat >"$stub_signed/shasum" <<'EOF'
+#!/usr/bin/env bash
+exec sha256sum -c "$4"
+EOF
+  if ! command -v sha256sum >/dev/null; then
+    cp "$stub_good/shasum" "$stub_signed/shasum"
+  fi
+  chmod +x "$stub_signed/shasum"
+
+  cat >"$stub_signed/curl" <<EOF
+#!/usr/bin/env bash
+out=""
+url=""
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    -o) out="\$2"; shift 2 ;;
+    --retry|--max-time|--proto|--proto-redir) shift 2 ;;
+    -*) shift ;;
+    *) url="\$1"; shift ;;
+  esac
+done
+case "\$url" in
+  *SHA256SUMS) cp "$tmp/SHA256SUMS" "\$out" ;;
+  *SHA256SUMS.sig) cp "$tmp/SHA256SUMS.sig" "\$out" ;;
+  *.sha256) cp "$tmp/SHA256SUMS" "\$out" ;;
+  *) cp "$tmp/real-archive" "\$out" ;;
+esac
+EOF
+  chmod +x "$stub_signed/curl"
+
+  set +e
+  env PATH="$stub_signed:$PATH" COCKPIT360_INSTALL_DIR="$tmp/apps" COCKPIT360_RELEASE_PUBKEY_PEM="$PUB_PEM" bash "$INSTALLER" >"$tmp/signed-good.log" 2>&1
+  signed_good_rc=$?
+  printf 'tampered  Cockpit-360-macOS.zip\n' > "$tmp/SHA256SUMS"
+  env PATH="$stub_signed:$PATH" COCKPIT360_INSTALL_DIR="$tmp/apps" COCKPIT360_RELEASE_PUBKEY_PEM="$PUB_PEM" bash "$INSTALLER" >"$tmp/signed-bad.log" 2>&1
+  signed_bad_rc=$?
+  set -e
+
+  test "$signed_good_rc" -eq 0
+  test "$signed_bad_rc" -ne 0
+  grep -qi 'signature' "$tmp/signed-bad.log"
+fi

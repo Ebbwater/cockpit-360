@@ -55,6 +55,8 @@ pub struct ReleaseInfo {
     pub asset_url: Option<String>,
     pub sha256_url: Option<String>,
     pub expected_sha256: Option<String>,
+    pub manifest_url: Option<String>,
+    pub manifest_sig_url: Option<String>,
 }
 
 #[cfg(not(feature = "store"))]
@@ -315,6 +317,8 @@ pub fn parse_github_release(
     let mut asset_url = None;
     let mut sha256_url = None;
     let mut expected_sha256 = None;
+    let mut manifest_url = None;
+    let mut manifest_sig_url = None;
 
     for &target_name in candidates {
         if let Some(a) = rel.assets.iter().find(|a| a.name == target_name) {
@@ -341,6 +345,19 @@ pub fn parse_github_release(
         }
     }
 
+    if let Some(m) = rel.assets.iter().find(|a| a.name == "SHA256SUMS") {
+        if !is_trusted_release_asset_url(&m.browser_download_url) {
+            return Err("Untrusted release manifest URL for SHA256SUMS".to_owned());
+        }
+        manifest_url = Some(m.browser_download_url.clone());
+    }
+    if let Some(ms) = rel.assets.iter().find(|a| a.name == "SHA256SUMS.sig") {
+        if !is_trusted_release_asset_url(&ms.browser_download_url) {
+            return Err("Untrusted release signature URL for SHA256SUMS.sig".to_owned());
+        }
+        manifest_sig_url = Some(ms.browser_download_url.clone());
+    }
+
     let html_url = if is_trusted_release_asset_url(&rel.html_url) {
         rel.html_url
     } else {
@@ -363,6 +380,8 @@ pub fn parse_github_release(
         asset_url,
         sha256_url,
         expected_sha256,
+        manifest_url,
+        manifest_sig_url,
     })
 }
 
@@ -421,6 +440,107 @@ pub fn resolve_release_sha256(
         return Ok(hex);
     }
     Err("Release has no verifiable SHA-256 digest".to_owned())
+}
+
+/// Pinned Ed25519 public keys trusted to sign release `SHA256SUMS` manifests.
+/// Multiple entries support overlap windows during key rotation.
+#[cfg(not(feature = "store"))]
+pub const RELEASE_PUBLIC_KEYS: &[[u8; 32]] = &[];
+
+#[cfg(not(feature = "store"))]
+fn parse_hex_pubkey(raw: &str) -> Result<[u8; 32], String> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Ed25519 public key override must be 64 hex characters".to_owned());
+    }
+    let mut out = [0u8; 32];
+    for (idx, chunk) in trimmed.as_bytes().chunks_exact(2).enumerate() {
+        let s = std::str::from_utf8(chunk).map_err(|e| e.to_string())?;
+        out[idx] = u8::from_str_radix(s, 16).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+#[cfg(not(feature = "store"))]
+pub fn active_release_public_keys(
+    allow_override: bool,
+    override_hex: Option<&str>,
+) -> Result<Vec<[u8; 32]>, String> {
+    if allow_override && let Some(raw) = override_hex.map(str::trim).filter(|s| !s.is_empty()) {
+        return raw.split(',').map(parse_hex_pubkey).collect();
+    }
+    Ok(RELEASE_PUBLIC_KEYS.to_vec())
+}
+
+#[cfg(not(feature = "store"))]
+pub fn verify_signed_manifest(
+    manifest_bytes: &[u8],
+    sig_b64: &str,
+    pubkeys: &[[u8; 32]],
+    asset_name: &str,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    use base64::Engine as _;
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+    if pubkeys.is_empty() {
+        return Err("No embedded release public keys configured".to_owned());
+    }
+    let sig_raw = base64::engine::general_purpose::STANDARD
+        .decode(sig_b64.trim())
+        .map_err(|e| format!("Invalid release signature encoding: {e}"))?;
+    let sig_arr: [u8; 64] = sig_raw
+        .try_into()
+        .map_err(|_| "Release signature must be 64 bytes".to_owned())?;
+    let sig = Signature::from_bytes(&sig_arr);
+
+    let verified = pubkeys.iter().any(|pk| {
+        VerifyingKey::from_bytes(pk).is_ok_and(|vk| vk.verify(manifest_bytes, &sig).is_ok())
+    });
+    if !verified {
+        return Err("Release manifest Ed25519 signature verification failed".to_owned());
+    }
+
+    let manifest_text = std::str::from_utf8(manifest_bytes)
+        .map_err(|_| "Release manifest is not valid UTF-8".to_owned())?;
+    let signed_hash = parse_sha256_file(manifest_text, asset_name)
+        .ok_or_else(|| format!("Signed manifest lacks entry for {asset_name}"))?;
+    if signed_hash != expected_sha256.to_ascii_lowercase() {
+        return Err("Archive SHA-256 does not match signed manifest".to_owned());
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "store"))]
+async fn fetch_trusted_https_bytes(curl: &str, url: &str, label: &str) -> Result<Vec<u8>, String> {
+    if !is_trusted_release_asset_url(url) {
+        return Err(format!("Untrusted {label} URL: {url}"));
+    }
+    let mut cmd = Command::new(curl);
+    configure_hidden_command(&mut cmd);
+    cmd.args([
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "15",
+        url,
+    ]);
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Failed to fetch {label}: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(if stderr.is_empty() {
+            format!("Failed to download {label} (curl exited {})", out.status)
+        } else {
+            format!("Failed to download {label}: {stderr}")
+        });
+    }
+    Ok(out.stdout)
 }
 
 #[cfg(not(feature = "store"))]
@@ -603,29 +723,38 @@ pub async fn download_and_install_update(info: &ReleaseInfo) -> Result<InstallTa
     // Require a verifiable SHA-256 via release asset digest or .sha256 sidecar before extraction.
     let mut sidecar_text: Option<String> = None;
     if let Some(sha_url) = &info.sha256_url {
-        if !is_trusted_release_asset_url(sha_url) {
-            return Err(format!("Untrusted release checksum URL: {sha_url}"));
-        }
-        let mut sha_cmd = Command::new(&curl);
-        configure_hidden_command(&mut sha_cmd);
-        sha_cmd.args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-time",
-            "15",
-            sha_url,
-        ]);
-        if let Ok(sha_out) = sha_cmd.output().await
-            && sha_out.status.success()
-        {
-            sidecar_text = Some(String::from_utf8_lossy(&sha_out.stdout).into_owned());
+        let _ = is_trusted_release_asset_url(sha_url)
+            .then_some(())
+            .ok_or_else(|| format!("Untrusted release checksum URL: {sha_url}"))?;
+        if let Ok(bytes) = fetch_trusted_https_bytes(&curl, sha_url, "release checksum").await {
+            sidecar_text = Some(String::from_utf8_lossy(&bytes).into_owned());
         }
     }
     let hex = resolve_release_sha256(info, sidecar_text.as_deref())?;
     verify_sha256_file(&archive_path, &hex)?;
+
+    let env_pubkeys = std::env::var("COCKPIT360_RELEASE_PUBKEY").ok();
+    let pubkeys = active_release_public_keys(cfg!(debug_assertions), env_pubkeys.as_deref())?;
+    if !pubkeys.is_empty() {
+        let manifest_url = info
+            .manifest_url
+            .as_deref()
+            .ok_or_else(|| "Release has no signed SHA256SUMS manifest".to_owned())?;
+        let manifest_sig_url = info
+            .manifest_sig_url
+            .as_deref()
+            .ok_or_else(|| "Release has no SHA256SUMS.sig signature".to_owned())?;
+        let manifest_bytes =
+            fetch_trusted_https_bytes(&curl, manifest_url, "release manifest").await?;
+        let sig_bytes =
+            fetch_trusted_https_bytes(&curl, manifest_sig_url, "release manifest signature")
+                .await?;
+        let sig_text = String::from_utf8_lossy(&sig_bytes);
+        let signed_asset = info.asset_name.as_deref().ok_or_else(|| {
+            "Release lacks an asset filename for signature verification".to_owned()
+        })?;
+        verify_signed_manifest(&manifest_bytes, &sig_text, &pubkeys, signed_asset, &hex)?;
+    }
 
     let extract_dir = work.path().join("extract");
     fs::create_dir_all(&extract_dir)
@@ -997,6 +1126,8 @@ mod tests {
             asset_url: None,
             sha256_url: None,
             expected_sha256: digest.map(str::to_owned),
+            manifest_url: None,
+            manifest_sig_url: None,
         }
     }
 
@@ -1068,6 +1199,131 @@ mod tests {
         }"#;
         let err = parse_github_release(payload, "linux", "x86_64").unwrap_err();
         assert!(err.contains("Untrusted release asset URL"), "{err}");
+    }
+
+    #[test]
+    fn signed_manifest_verifies_valid_key_and_rotation_list() {
+        use base64::Engine as _;
+        use ed25519_dalek::{Signer as _, SigningKey};
+
+        let old_key = SigningKey::from_bytes(&[1u8; 32]);
+        let new_key = SigningKey::from_bytes(&[2u8; 32]);
+        let payload = b"0123456789abcdef0123456789abcdef  Cockpit-360-Linux-x86_64.tar.gz\n";
+        let expected = sha256_hex(b"dummy");
+        let manifest = format!("{expected}  Cockpit-360-Linux-x86_64.tar.gz\n");
+        let _ = payload;
+        let sig = new_key.sign(manifest.as_bytes());
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+
+        let ring = [
+            old_key.verifying_key().to_bytes(),
+            new_key.verifying_key().to_bytes(),
+        ];
+        verify_signed_manifest(
+            manifest.as_bytes(),
+            &sig_b64,
+            &ring,
+            "Cockpit-360-Linux-x86_64.tar.gz",
+            &expected,
+        )
+        .expect("rotation ring should accept newly signed manifest");
+    }
+
+    #[test]
+    fn signed_manifest_rejects_wrong_key_tampered_manifest_and_mismatched_hash() {
+        use base64::Engine as _;
+        use ed25519_dalek::{Signer as _, SigningKey};
+
+        let signer = SigningKey::from_bytes(&[3u8; 32]);
+        let other = SigningKey::from_bytes(&[4u8; 32]);
+        let expected = "b".repeat(64);
+        let manifest = format!("{expected}  Cockpit-360-Linux-x86_64.tar.gz\n");
+        let sig = signer.sign(manifest.as_bytes());
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+
+        let wrong_ring = [other.verifying_key().to_bytes()];
+        assert!(
+            verify_signed_manifest(
+                manifest.as_bytes(),
+                &sig_b64,
+                &wrong_ring,
+                "Cockpit-360-Linux-x86_64.tar.gz",
+                &expected,
+            )
+            .is_err()
+        );
+
+        let right_ring = [signer.verifying_key().to_bytes()];
+        assert!(
+            verify_signed_manifest(
+                b"tampered",
+                &sig_b64,
+                &right_ring,
+                "Cockpit-360-Linux-x86_64.tar.gz",
+                &expected,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_signed_manifest(
+                manifest.as_bytes(),
+                &sig_b64,
+                &right_ring,
+                "Cockpit-360-Linux-x86_64.tar.gz",
+                &"c".repeat(64),
+            )
+            .is_err()
+        );
+        assert!(
+            verify_signed_manifest(
+                manifest.as_bytes(),
+                &sig_b64,
+                &[],
+                "Cockpit-360-Linux-x86_64.tar.gz",
+                &expected,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn active_release_public_keys_ignores_override_when_disabled() {
+        let key_hex = "11".repeat(32);
+        let disabled = active_release_public_keys(false, Some(&key_hex)).unwrap();
+        assert_eq!(disabled, RELEASE_PUBLIC_KEYS);
+
+        let enabled = active_release_public_keys(true, Some(&key_hex)).unwrap();
+        assert_eq!(enabled, vec![[0x11u8; 32]]);
+    }
+
+    #[test]
+    fn parse_github_release_captures_signed_manifest_urls() {
+        let payload = br#"{
+            "tag_name": "v0.2.2",
+            "assets": [
+                {
+                    "name": "Cockpit-360-Linux-x86_64.tar.gz",
+                    "browser_download_url": "https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.2/Cockpit-360-Linux-x86_64.tar.gz"
+                },
+                {
+                    "name": "SHA256SUMS",
+                    "browser_download_url": "https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.2/SHA256SUMS"
+                },
+                {
+                    "name": "SHA256SUMS.sig",
+                    "browser_download_url": "https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.2/SHA256SUMS.sig"
+                }
+            ]
+        }"#;
+        let rel = parse_github_release(payload, "linux", "x86_64").unwrap();
+        assert_eq!(
+            rel.manifest_url.as_deref(),
+            Some("https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.2/SHA256SUMS")
+        );
+        assert_eq!(
+            rel.manifest_sig_url.as_deref(),
+            Some("https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.2/SHA256SUMS.sig")
+        );
     }
 }
 
