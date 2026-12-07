@@ -849,6 +849,53 @@ fn settings_accessible_on_compact_window_and_via_quick_jump() {
     );
 }
 
+#[test]
+fn firewall_delete_row_click_opens_confirmation_dialog() {
+    use cockpit_ui::model::{
+        ConnectionPhase, FirewallRule, FirewallStatus, HostSessionState, NetworkSubTab, ViewTab,
+    };
+    use cockpit_ui::profiles::ConnectionProfile;
+
+    let mut app = CockpitApp::new_isolated_fixture();
+    let profile = ConnectionProfile::new_ssh("fw-host", "ops@fw-host", Some(22));
+    let mut session = HostSessionState::new(1, profile, ViewTab::Network, None);
+    session.phase = ConnectionPhase::Connected;
+    session.network_subtab = NetworkSubTab::Firewall;
+    session.firewall = FirewallStatus {
+        backend: "ufw".to_owned(),
+        active: Some(true),
+        summary: "Status: active".to_owned(),
+        rules: vec![FirewallRule {
+            id: "1".to_owned(),
+            target: "22/tcp".to_owned(),
+            action: "ALLOW IN".to_owned(),
+            source: "Anywhere".to_owned(),
+            raw: "22/tcp ALLOW Anywhere".to_owned(),
+        }],
+    };
+    app.set_fixture_session(session);
+
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1200.0, 800.0))
+        .build_eframe(move |_| app);
+
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Confirm Delete Firewall Rule").is_none());
+    harness.get_by_label("Delete").click();
+    harness.run_steps(2);
+
+    assert!(harness.query_by_label("Confirm Delete Firewall Rule").is_some());
+    assert!(
+        harness
+            .query_all_by_label_contains("drop your current SSH")
+            .next()
+            .is_some()
+    );
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Confirm Delete Firewall Rule").is_none());
+}
+
 #[cfg(feature = "store")]
 #[test]
 fn store_build_renders_no_updater_controls() {

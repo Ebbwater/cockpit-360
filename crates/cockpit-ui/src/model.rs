@@ -591,6 +591,22 @@ pub enum ConfirmAction {
     KillProcess { pid: u32, cmd: String, sig: String },
     DeleteUser { username: String },
     DeletePath { dir: String, path: String },
+    DeleteFirewallRule {
+        session_id: u64,
+        backend: String,
+        rule_id: String,
+    },
+    AddFirewallRule {
+        session_id: u64,
+        backend: String,
+        spec: String,
+        allow: bool,
+    },
+    ToggleFirewall {
+        session_id: u64,
+        backend: String,
+        enabled: bool,
+    },
 }
 
 /// Memoized filter indices for `systemd` units to avoid scanning hundreds of rows every frame.

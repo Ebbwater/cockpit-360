@@ -2176,28 +2176,29 @@ impl CockpitApp {
             return;
         };
 
-        let (title, body, cta) = match &confirm {
+        let host_label = session.profile.name.clone();
+        let (title, body, cta): (&str, String, &str) = match &confirm {
             ConfirmAction::Reboot => (
                 "Confirm System Reboot",
-                "Are you sure you want to reboot the remote host?",
+                "Are you sure you want to reboot the remote host?".to_owned(),
                 "Reboot Host",
             ),
             ConfirmAction::PowerOff => (
                 "Confirm System Shutdown",
-                "Are you sure you want to power off the remote host?",
+                "Are you sure you want to power off the remote host?".to_owned(),
                 "Shut Down Host",
             ),
             ConfirmAction::UnmountFilesystem { mountpoint } => (
                 "Confirm Unmount",
-                mountpoint.as_str(),
+                mountpoint.clone(),
                 "Unmount Filesystem",
             ),
             ConfirmAction::KillProcess { pid: _, cmd, sig } => (
                 "Confirm Signal Process",
                 if cmd.is_empty() {
-                    "Terminate selected process?"
+                    "Terminate selected process?".to_owned()
                 } else {
-                    cmd.as_str()
+                    cmd.clone()
                 },
                 match sig.as_str() {
                     "KILL" => "Send SIGKILL",
@@ -2206,14 +2207,67 @@ impl CockpitApp {
             ),
             ConfirmAction::DeleteUser { username } => (
                 "Confirm Delete User",
-                username.as_str(),
+                username.clone(),
                 "Delete Account",
             ),
             ConfirmAction::DeletePath { path, .. } => (
                 "Confirm Delete Path",
-                path.as_str(),
+                path.clone(),
                 "Delete Permanently",
             ),
+            ConfirmAction::DeleteFirewallRule {
+                backend, rule_id, ..
+            } => {
+                let target_detail = session
+                    .firewall
+                    .rules
+                    .iter()
+                    .find(|r| r.id == *rule_id)
+                    .map(|r| format!(" ({})", r.target))
+                    .unwrap_or_default();
+                (
+                    "Confirm Delete Firewall Rule",
+                    format!(
+                        "Delete {backend} rule '{rule_id}'{target_detail} on {host_label}? Modifying firewall rules can drop your current SSH or Cockpit connection."
+                    ),
+                    "Delete Rule",
+                )
+            }
+            ConfirmAction::AddFirewallRule {
+                backend,
+                spec,
+                allow,
+                ..
+            } => {
+                let action_word = if *allow { "Allow" } else { "Deny" };
+                (
+                    "Confirm Add Firewall Rule",
+                    format!(
+                        "Add {backend} rule '{action_word} {spec}' on {host_label}? Modifying firewall rules can drop your current SSH or Cockpit connection."
+                    ),
+                    if *allow {
+                        "Add Allow Rule"
+                    } else {
+                        "Add Deny Rule"
+                    },
+                )
+            }
+            ConfirmAction::ToggleFirewall {
+                backend, enabled, ..
+            } => {
+                let action_word = if *enabled { "Enable" } else { "Disable" };
+                (
+                    "Confirm Firewall Change",
+                    format!(
+                        "{action_word} {backend} firewall on {host_label}? Changing firewall state can drop your current SSH or Cockpit connection."
+                    ),
+                    if *enabled {
+                        "Enable Firewall"
+                    } else {
+                        "Disable Firewall"
+                    },
+                )
+            }
         };
 
         let mut confirmed = false;
@@ -2284,6 +2338,42 @@ impl CockpitApp {
                         session_id: id,
                         dir,
                         path,
+                    });
+                }
+                ConfirmAction::DeleteFirewallRule {
+                    session_id,
+                    backend,
+                    rule_id,
+                } => {
+                    let _ = self.cmd_tx.send(UiCommand::FirewallDeleteRule {
+                        session_id,
+                        backend,
+                        rule_id,
+                    });
+                }
+                ConfirmAction::AddFirewallRule {
+                    session_id,
+                    backend,
+                    spec,
+                    allow,
+                } => {
+                    session.fw_rule_spec.clear();
+                    let _ = self.cmd_tx.send(UiCommand::FirewallAddRule {
+                        session_id,
+                        backend,
+                        spec,
+                        allow,
+                    });
+                }
+                ConfirmAction::ToggleFirewall {
+                    session_id,
+                    backend,
+                    enabled,
+                } => {
+                    let _ = self.cmd_tx.send(UiCommand::FirewallSetEnabled {
+                        session_id,
+                        backend,
+                        enabled,
                     });
                 }
             }
