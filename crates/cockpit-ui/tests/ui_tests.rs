@@ -1,6 +1,7 @@
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use cockpit_ui::webview::{proxy_origin_allowed, proxy_request_authorized};
 use cockpit_ui::{CockpitApp, parse_target_uri};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -233,9 +234,32 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
             .await
             .expect("start plugin proxy");
 
+        let addr = proxy
+            .base_url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let prefix = format!("/p/{}", proxy.token);
+        assert_eq!(proxy.base_url, format!("http://{addr}{prefix}"));
+
+        // 0. Reject unprefixed HTTP and WebSocket requests without the session token.
+        let unauth_raw = http_get(addr, "/manifests.json").await;
+        let unauth_resp = String::from_utf8_lossy(&unauth_raw);
+        assert!(
+            unauth_resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for unprefixed request, got: {unauth_resp}"
+        );
+        assert!(
+            connect_ws(WsConfig::new(format!("ws://{addr}/cockpit/socket")))
+                .await
+                .is_err(),
+            "expected unprefixed WebSocket upgrade to fail"
+        );
+
         // 1. Fetch /manifests.json over HTTP from the loopback proxy (`http-stream1`).
-        let addr = proxy.base_url.strip_prefix("http://").unwrap();
-        let manifests_raw = http_get(addr, "/manifests.json").await;
+        let manifests_raw = http_get(addr, &format!("{prefix}/manifests.json")).await;
         let manifests_resp = String::from_utf8_lossy(&manifests_raw);
         assert!(
             manifests_resp.starts_with("HTTP/1.1 200 OK"),
@@ -247,7 +271,7 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
         );
 
         // 2. Verify `/cockpit/@localhost/<pkg>/...` prefix normalization + package HTTP stream.
-        let pkg_raw = http_get(addr, "/cockpit/@localhost/system/index.html").await;
+        let pkg_raw = http_get(addr, &format!("{prefix}/cockpit/@localhost/system/index.html")).await;
         let pkg_resp = String::from_utf8_lossy(&pkg_raw);
         assert!(
             pkg_resp.starts_with("HTTP/1.1 200 OK"),
@@ -256,17 +280,19 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
         );
 
         // 3. Verify `/cockpit/static/branding.css` serves branding CSS.
-        let css_raw = http_get(addr, "/cockpit/static/branding.css").await;
+        let css_raw = http_get(addr, &format!("{prefix}/cockpit/static/branding.css")).await;
         let css_resp = String::from_utf8_lossy(&css_raw);
         assert!(
             css_resp.starts_with("HTTP/1.1 200 OK"),
             "expected branding CSS 200 OK, got: {css_resp}"
         );
 
-        // 4. Connect over WebSocket `/cockpit/socket` to the same loopback proxy!
-        let ws_session = connect_ws(WsConfig::new(format!("ws://{addr}/cockpit/socket")))
-            .await
-            .expect("connect_ws to PluginProxy");
+        // 4. Connect over WebSocket `/p/<token>/cockpit/socket` to the same loopback proxy!
+        let ws_session = connect_ws(WsConfig::new(format!(
+            "ws://{addr}{prefix}/cockpit/socket"
+        )))
+        .await
+        .expect("connect_ws to PluginProxy");
         let ws_client =
             CockpitClient::connect(ws_session.tx, ws_session.rx, InitOptions::default())
                 .await
@@ -305,6 +331,31 @@ fn plugin_proxy_serves_http_packages_and_websocket_cockpit_socket() {
         drop(proxy);
         client.shutdown().await;
     });
+}
+
+#[test]
+fn plugin_proxy_rejects_foreign_origin_and_missing_token() {
+    assert!(proxy_request_authorized(
+        "/p/tok123/cockpit/base1/package.js",
+        "tok123"
+    ));
+    assert!(!proxy_request_authorized(
+        "/cockpit/base1/package.js",
+        "tok123"
+    ));
+    assert!(!proxy_request_authorized(
+        "/p/wrong/cockpit/base1/package.js",
+        "tok123"
+    ));
+    assert!(proxy_origin_allowed(None, "127.0.0.1:43210"));
+    assert!(proxy_origin_allowed(
+        Some("http://127.0.0.1:43210"),
+        "127.0.0.1:43210"
+    ));
+    assert!(!proxy_origin_allowed(
+        Some("http://evil.test"),
+        "127.0.0.1:43210"
+    ));
 }
 
 #[test]
