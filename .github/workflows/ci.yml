@@ -17,7 +17,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
@@ -25,6 +25,7 @@ jobs:
         run: |
           bash -n deploy/mac/package.sh
           bash -n deploy/mac/install.sh
+          bash -n deploy/mac/tests/install-checksum-test.sh
           bash -n deploy/linux/package-deb.sh
           bash -n deploy/linux/package-appimage.sh
           bash -n deploy/windows/cross-build.sh
@@ -32,7 +33,11 @@ jobs:
           bash -n deploy/windows/msix/package-msix.sh
           bash -n deploy/windows/msix/test-sdk-digest.sh
           bash -n deploy/windows/msix/test-sdk-config.sh
+          bash deploy/mac/tests/install-checksum-test.sh
           bash deploy/windows/msix/test-sdk-digest.sh
+
+      - name: Check workspace formatting
+        run: cargo fmt --all -- --check
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
