@@ -49,7 +49,7 @@ Cockpit 360 has no publisher Entra application yet. EbbTop has a dedicated one. 
 
 To enable, in this order:
 
-1. Create a dedicated Entra application for Cockpit 360 publishing. Register it in Partner Center under Account settings, User management, Microsoft Entra applications, and give it the Manager role.
+1. Create a dedicated Entra application named `Cockpit-360 Store Publisher`. Register it in Partner Center under Account settings, User management, Microsoft Entra applications, and give it the Manager role. The name is only a label for audit. The client id is the identifier the workflow sends.
 2. In the `store-publish` environment in this repository, set `AZURE_AD_TENANT_ID`, `SELLER_ID`, `AZURE_AD_APPLICATION_CLIENT_ID`, and either `AZURE_AD_APPLICATION_SECRET` or the pair `AZURE_AD_APPLICATION_CERT_B64` and `AZURE_AD_APPLICATION_CERT_PASSWORD`. Certificate auth wins when both are present.
 3. The repository variable `STORE_PUBLISH_ENABLED` is already `true` and the `store-publish` environment already exists. Until step 2 is done, dispatches skip at credential preflight and make no Store call.
 4. Dispatch `store-publish.yml` with `dry_run` on against a green tag run to see the planned commands. Then cut the next real `v*` tag.
