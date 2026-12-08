@@ -445,7 +445,10 @@ pub fn resolve_release_sha256(
 /// Pinned Ed25519 public keys trusted to sign release `SHA256SUMS` manifests.
 /// Multiple entries support overlap windows during key rotation.
 #[cfg(not(feature = "store"))]
-pub const RELEASE_PUBLIC_KEYS: &[[u8; 32]] = &[];
+pub const RELEASE_PUBLIC_KEYS: &[[u8; 32]] = &[[
+    0xb4, 0x74, 0x19, 0x0c, 0xd5, 0x0d, 0x48, 0x10, 0x2d, 0x03, 0x3d, 0xcf, 0xb4, 0xa5, 0xa0, 0xfb,
+    0x75, 0xc9, 0x58, 0xe3, 0x2b, 0xc8, 0xd6, 0x4a, 0x8e, 0x84, 0xcd, 0x5e, 0x9c, 0x2e, 0xcb, 0xad,
+]];
 
 #[cfg(not(feature = "store"))]
 fn parse_hex_pubkey(raw: &str) -> Result<[u8; 32], String> {
@@ -1291,6 +1294,14 @@ mod tests {
         let key_hex = "11".repeat(32);
         let disabled = active_release_public_keys(false, Some(&key_hex)).unwrap();
         assert_eq!(disabled, RELEASE_PUBLIC_KEYS);
+        assert!(
+            !RELEASE_PUBLIC_KEYS.is_empty(),
+            "production release public keys must stay pinned"
+        );
+        for raw in RELEASE_PUBLIC_KEYS {
+            ed25519_dalek::VerifyingKey::from_bytes(raw)
+                .expect("pinned Ed25519 public key must decode cleanly");
+        }
 
         let enabled = active_release_public_keys(true, Some(&key_hex)).unwrap();
         assert_eq!(enabled, vec![[0x11u8; 32]]);

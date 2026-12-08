@@ -14,8 +14,10 @@
 #   COCKPIT360_RELEASE_PUBKEY_PEM Optional PEM Ed25519 public key for SHA256SUMS.sig verification
 set -euo pipefail
 
-# Pinned PEM Ed25519 public key (populated once COCKPIT360_RELEASE_SIGNING_KEY is provisioned).
-RELEASE_PUBKEY_PEM=""
+# Pinned PEM Ed25519 public key for SHA256SUMS.sig verification.
+RELEASE_PUBKEY_PEM="-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAtHQZDNUNSBAtAz3PtKWg+3XJWOMryNZKjoTNXpwuy60=
+-----END PUBLIC KEY-----"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "error: this installer is for macOS only." >&2

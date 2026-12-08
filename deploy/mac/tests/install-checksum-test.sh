@@ -39,26 +39,44 @@ EOF
   chmod +x "$dir/uname" "$dir/ditto" "$dir/codesign" "$dir/sudo"
 }
 
-# 1. Passing stub: valid archive + matching sidecar checksum
+# 1. Passing stub: valid archive + matching sidecar checksum (+ signed manifest when OpenSSL Ed25519 is present)
+TEST_PUB_PEM=""
+if command -v openssl >/dev/null && openssl genpkey -algorithm Ed25519 -out "$tmp/stub-priv.pem" 2>/dev/null; then
+  openssl pkey -in "$tmp/stub-priv.pem" -pubout -out "$tmp/stub-pub.pem"
+  TEST_PUB_PEM="$(cat "$tmp/stub-pub.pem")"
+  printf '0000000000000000000000000000000000000000000000000000000000000000  Cockpit-360-macOS.zip\n' > "$tmp/STUB_SHA256SUMS"
+  openssl pkeyutl -sign -rawin -inkey "$tmp/stub-priv.pem" -in "$tmp/STUB_SHA256SUMS" | openssl base64 -A > "$tmp/STUB_SHA256SUMS.sig"
+  printf '\n' >> "$tmp/STUB_SHA256SUMS.sig"
+fi
+
 stub_good="$tmp/stub-good"
 make_common_stubs "$stub_good"
-cat >"$stub_good/curl" <<'EOF'
+cat >"$stub_good/curl" <<EOF
 #!/usr/bin/env bash
 out=""
 url=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    -o) out="$2"; shift 2 ;;
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    -o) out="\$2"; shift 2 ;;
     --retry|--max-time|--proto|--proto-redir) shift 2 ;;
     -*) shift ;;
-    *) url="$1"; shift ;;
+    *) url="\$1"; shift ;;
   esac
 done
-if [[ "$url" == *.sha256 ]]; then
-  printf '0000000000000000000000000000000000000000000000000000000000000000  Cockpit-360-macOS.zip\n' >"$out"
-else
-  printf 'fake-archive' >"$out"
-fi
+case "\$url" in
+  *SHA256SUMS)
+    printf '0000000000000000000000000000000000000000000000000000000000000000  Cockpit-360-macOS.zip\n' >"\$out"
+    ;;
+  *SHA256SUMS.sig)
+    cp "$tmp/STUB_SHA256SUMS.sig" "\$out"
+    ;;
+  *.sha256)
+    printf '0000000000000000000000000000000000000000000000000000000000000000  Cockpit-360-macOS.zip\n' >"\$out"
+    ;;
+  *)
+    printf 'fake-archive' >"\$out"
+    ;;
+esac
 EOF
 cat >"$stub_good/shasum" <<'EOF'
 #!/usr/bin/env bash
@@ -99,8 +117,13 @@ EOF
 chmod +x "$stub_mismatch/shasum"
 
 set +e
-env PATH="$stub_good:$PATH" COCKPIT360_INSTALL_DIR="$tmp/apps" bash "$INSTALLER" >"$tmp/good.log" 2>&1
-good_rc=$?
+if [[ -n "$TEST_PUB_PEM" ]]; then
+  env PATH="$stub_good:$PATH" COCKPIT360_INSTALL_DIR="$tmp/apps" COCKPIT360_RELEASE_PUBKEY_PEM="$TEST_PUB_PEM" bash "$INSTALLER" >"$tmp/good.log" 2>&1
+  good_rc=$?
+else
+  env PATH="$stub_good:$PATH" COCKPIT360_INSTALL_DIR="$tmp/apps" bash "$INSTALLER" >"$tmp/good.log" 2>&1
+  good_rc=$?
+fi
 env PATH="$stub_missing_sha:$PATH" COCKPIT360_INSTALL_DIR="$tmp/apps" bash "$INSTALLER" >"$tmp/bad.log" 2>&1
 bad_rc=$?
 env PATH="$stub_mismatch:$PATH" COCKPIT360_INSTALL_DIR="$tmp/apps" bash "$INSTALLER" >"$tmp/mismatch.log" 2>&1
@@ -171,5 +194,14 @@ EOF
   test "$signed_good_rc" -eq 0
   test "$signed_bad_rc" -ne 0
   grep -qi 'signature verification failed' "$tmp/signed-bad.log"
+
+  # 5. Pinned key enforcement: without override, manifest signed by untrusted key must fail.
+  cp "$tmp/ARCHIVE.sha256" "$tmp/SHA256SUMS"
+  set +e
+  env PATH="$stub_signed:$PATH" COCKPIT360_INSTALL_DIR="$tmp/apps" bash "$INSTALLER" >"$tmp/pinned-reject.log" 2>&1
+  pinned_reject_rc=$?
+  set -e
+  test "$pinned_reject_rc" -ne 0
+  grep -qi 'signature verification failed' "$tmp/pinned-reject.log"
 fi
 echo "PASS: all install checksum and Ed25519 signature tests passed"
