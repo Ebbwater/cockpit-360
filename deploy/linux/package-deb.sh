@@ -83,7 +83,7 @@ Section: admin
 Priority: optional
 Architecture: $DEB_ARCH
 Installed-Size: $INSTALLED_KB
-Depends: libc6, libgl1, libxkbcommon0
+Depends: libc6, libgl1, libxkbcommon0, libxkbcommon-x11-0
 Suggests: openssh-client, tailscale
 Maintainer: Ebbwater <maintainers@ebbwater.net>
 Homepage: https://github.com/Ebbwater/cockpit-360

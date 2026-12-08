@@ -2939,6 +2939,21 @@ impl CockpitApp {
                     return;
                 };
 
+                let mark_live_status = |ctx: &egui::Context, id: egui::Id, is_alert: bool| {
+                    ctx.accesskit_node_builder(id, |node| {
+                        node.set_role(if is_alert {
+                            egui::Role::Alert
+                        } else {
+                            egui::Role::Status
+                        });
+                        node.set_live(if is_alert {
+                            egui::accesskit::Live::Assertive
+                        } else {
+                            egui::accesskit::Live::Polite
+                        });
+                    });
+                };
+
                 if let Some((msg, is_err)) = session.status_banner.clone() {
                     let tone = if is_err {
                         StatusTone::Danger
@@ -2953,7 +2968,9 @@ impl CockpitApp {
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.add(egui::Label::new(RichText::new(&msg).color(fg)).wrap());
+                                let label_resp =
+                                    ui.add(egui::Label::new(RichText::new(&msg).color(fg)).wrap());
+                                mark_live_status(ui.ctx(), label_resp.id, is_err);
                                 if ui.small_button("Dismiss").clicked() {
                                     session.status_banner = None;
                                 }
@@ -2968,20 +2985,23 @@ impl CockpitApp {
                             card_frame(&self.palette).show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
-                                    ui.heading(format!(
+                                    let heading_resp = ui.heading(format!(
                                         "Connecting to {}...",
                                         session.profile.display_endpoint()
                                     ));
+                                    mark_live_status(ui.ctx(), heading_resp.id, false);
                                 });
                             });
                         });
                         return;
                     }
                     ConnectionPhase::Failed(err) | ConnectionPhase::Disconnected(err) => {
+                        let is_failed = matches!(session.phase, ConnectionPhase::Failed(_));
                         let mut reconnect = false;
                         card_frame(&self.palette).show(ui, |ui| {
                             ui.heading("Session Offline");
-                            ui.colored_label(self.palette.danger, err);
+                            let err_resp = ui.colored_label(self.palette.danger, err);
+                            mark_live_status(ui.ctx(), err_resp.id, is_failed);
                             ui.add_space(10.0);
                             if primary_button(ui, &self.palette, "Reconnect").clicked() {
                                 reconnect = true;

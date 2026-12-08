@@ -580,15 +580,15 @@ pub fn responsive_split(
 
     let row_h = left_used_h.max(right_used_h).max(24.0);
 
-    // Interactive vertical splitter handle between panes (drag to resize, double-click to reset)
+    // Interactive vertical splitter handle between panes (drag, keyboard arrows/Home/End/Enter,
+    // double-click to reset).
     let split_rect = Rect::from_min_size(
         Pos2::new(avail_rect.min.x + left_w, avail_rect.min.y),
         Vec2::new(SPLITTER_W, row_h),
     );
-    let split_resp = ui
-        .interact(split_rect, state_id.with("handle"), Sense::click_and_drag())
-        .accessible_name("Pane resize handle");
-    let active = split_resp.hovered() || split_resp.dragged();
+    let mut split_resp = ui.interact(split_rect, state_id.with("handle"), Sense::click_and_drag());
+    let has_focus = split_resp.has_focus();
+    let active = split_resp.hovered() || split_resp.dragged() || has_focus;
     if active {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
@@ -606,6 +606,14 @@ pub fn responsive_split(
     let cx = split_rect.center().x;
     let cy = split_rect.center().y;
     let p = ui.painter();
+    if has_focus {
+        p.rect_stroke(
+            split_rect.shrink(1.0),
+            3.0,
+            Stroke::new(1.5, ui.visuals().selection.stroke.color),
+            StrokeKind::Inside,
+        );
+    }
     p.line_segment(
         [
             Pos2::new(cx, split_rect.top() + 6.0),
@@ -621,15 +629,100 @@ pub fn responsive_split(
         );
     }
 
+    let min_frac = (cfg.min_left / usable_w).clamp(0.15, 0.85);
+    let max_frac = (max_left / usable_w).clamp(min_frac, 0.85);
+    let mut updated_frac: Option<f32> = None;
+
+    if split_resp.clicked() {
+        split_resp.request_focus();
+    }
+
     if split_resp.double_clicked() {
-        ui.ctx()
-            .data_mut(|d| d.insert_persisted(state_id, cfg.default_fraction));
+        updated_frac = Some(cfg.default_fraction.clamp(min_frac, max_frac));
     } else if split_resp.dragged() {
         let new_left = (left_w + split_resp.drag_delta().x).clamp(cfg.min_left, max_left);
-        let new_frac = (new_left / usable_w).clamp(0.15, 0.85);
+        updated_frac = Some((new_left / usable_w).clamp(min_frac, max_frac));
+    }
+
+    const KEY_STEP: f32 = 0.05;
+    if has_focus {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                split_resp.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        ui.input(|i| {
+            if i.key_pressed(egui::Key::ArrowLeft) {
+                updated_frac = Some((stored_frac - KEY_STEP).clamp(min_frac, max_frac));
+            } else if i.key_pressed(egui::Key::ArrowRight) {
+                updated_frac = Some((stored_frac + KEY_STEP).clamp(min_frac, max_frac));
+            } else if i.key_pressed(egui::Key::Home) {
+                updated_frac = Some(min_frac);
+            } else if i.key_pressed(egui::Key::End) {
+                updated_frac = Some(max_frac);
+            } else if i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space) {
+                updated_frac = Some(cfg.default_fraction.clamp(min_frac, max_frac));
+            }
+        });
+    }
+
+    ui.input_mut(|i| {
+        i.consume_accesskit_action_requests(split_resp.id, |request| {
+            use egui::accesskit::{Action, ActionData};
+            match request.action {
+                Action::Increment => {
+                    updated_frac = Some((stored_frac + KEY_STEP).clamp(min_frac, max_frac));
+                    true
+                }
+                Action::Decrement => {
+                    updated_frac = Some((stored_frac - KEY_STEP).clamp(min_frac, max_frac));
+                    true
+                }
+                Action::SetValue => match request.data {
+                    Some(ActionData::NumericValue(pct)) => {
+                        updated_frac = Some(((pct as f32) / 100.0).clamp(min_frac, max_frac));
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+        });
+    });
+
+    let effective_frac = if let Some(new_frac) = updated_frac {
         ui.ctx()
             .data_mut(|d| d.insert_persisted(state_id, new_frac));
-    }
+        split_resp.mark_changed();
+        new_frac
+    } else {
+        stored_frac
+    };
+    let split_pct = ((effective_frac * 100.0).clamp(min_frac * 100.0, max_frac * 100.0)).round();
+
+    split_resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(
+            egui::Role::Splitter,
+            split_resp.enabled(),
+            "Pane resize handle",
+        );
+        info.value = Some(f64::from(split_pct));
+        info
+    });
+    ui.ctx().accesskit_node_builder(split_resp.id, |node| {
+        use egui::accesskit::{Action, Orientation};
+        node.set_orientation(Orientation::Vertical);
+        node.set_min_numeric_value(f64::from((min_frac * 100.0).round()));
+        node.set_max_numeric_value(f64::from((max_frac * 100.0).round()));
+        node.set_numeric_value_step(f64::from((KEY_STEP * 100.0).round()));
+        node.add_action(Action::SetValue);
+        node.add_action(Action::Increment);
+        node.add_action(Action::Decrement);
+    });
 
     let total_rect = Rect::from_min_size(avail_rect.min, Vec2::new(avail_w, row_h));
     ui.advance_cursor_after_rect(total_rect);
@@ -929,6 +1022,13 @@ pub fn segmented_bar(
         StrokeKind::Inside,
     );
 
+    let meter_label = if tooltip_lines.is_empty() {
+        "Resource allocation bar".to_owned()
+    } else {
+        format!("Resource allocation: {}", tooltip_lines.join(", "))
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Meter, true, meter_label.clone()));
+
     if !tooltip_lines.is_empty() {
         resp.on_hover_text(tooltip_lines.join("\n"));
     }
@@ -962,6 +1062,17 @@ pub fn time_series_chart(
         StrokeKind::Inside,
     );
 
+    let series_names: Vec<&str> = series
+        .iter()
+        .map(|s| s.label.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let chart_label = if series_names.is_empty() {
+        "Telemetry chart".to_owned()
+    } else {
+        format!("{} chart", series_names.join(", "))
+    };
+
     let left_pad = 54.0f32.min(w * 0.28);
     let right_pad = 10.0;
     let top_pad = 10.0;
@@ -971,6 +1082,9 @@ pub fn time_series_chart(
         Pos2::new(outer.right() - right_pad, outer.bottom() - bottom_pad),
     );
     if plot.width() < 20.0 || plot.height() < 16.0 {
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::GraphicsObject, true, chart_label.clone())
+        });
         return;
     }
 
@@ -1050,6 +1164,36 @@ pub fn time_series_chart(
             painter.add(Shape::line(line_pts, Stroke::new(1.75, s.color)));
         }
 
+        let summary_parts: Vec<String> = series
+            .iter()
+            .filter_map(|s| {
+                s.values
+                    .last()
+                    .map(|&v| format!("{}: {}", s.label, unit_formatter(v)))
+            })
+            .collect();
+        let mid_label = unit_formatter(y_max * 0.5);
+        let max_label = unit_formatter(y_max);
+        let scale_desc = if y_max_override.is_some() {
+            format!(
+                "scale {} to {} (midpoint {})",
+                unit_formatter(0.0),
+                max_label,
+                mid_label
+            )
+        } else {
+            format!("scale midpoint {mid_label}, max {max_label}")
+        };
+        let summary_value = if summary_parts.is_empty() {
+            scale_desc
+        } else {
+            format!("{}; {scale_desc}", summary_parts.join(", "))
+        };
+        let chart_summary = format!("{chart_label}: {summary_value}");
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::GraphicsObject, true, chart_summary.clone())
+        });
+
         // Hover crosshair & value tooltip
         if let Some(hover_pos) = resp.hover_pos()
             && plot.contains(hover_pos)
@@ -1088,6 +1232,10 @@ pub fn time_series_chart(
             FontId::proportional(palette.pt(11.5)),
             palette.text_muted,
         );
+        let empty_summary = format!("{chart_label}: Collecting telemetry samples...");
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::GraphicsObject, true, empty_summary.clone())
+        });
     }
 }
 

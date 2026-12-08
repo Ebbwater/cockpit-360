@@ -228,11 +228,95 @@ const fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+fn rel_luma(c: Color32) -> f32 {
+    let lin = |u: u8| {
+        let s = f32::from(u) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let la = rel_luma(a);
+    let lb = rel_luma(b);
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn composite_alpha_over(fg: Color32, bg: Color32, alpha: u8) -> Color32 {
+    let a = f32::from(alpha) / 255.0;
+    let inv = 1.0 - a;
+    let mix = |c_fg: u8, c_bg: u8| -> u8 {
+        (f32::from(c_fg) * a + f32::from(c_bg) * inv)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(
+        mix(fg.r(), bg.r()),
+        mix(fg.g(), bg.g()),
+        mix(fg.b(), bg.b()),
+    )
+}
+
+fn ensure_contrast_against(
+    base: Color32,
+    bgs: &[Color32],
+    mode: ThemeMode,
+    min_ratio: f32,
+) -> Color32 {
+    if bgs.iter().all(|&bg| contrast_ratio(base, bg) >= min_ratio) {
+        return base;
+    }
+    let target = match mode {
+        ThemeMode::Dark => [255.0_f32, 255.0, 255.0],
+        ThemeMode::Light => [0.0_f32, 0.0, 0.0],
+    };
+    let mut best = base;
+    for step in 1..=64 {
+        let t = (step as f32) / 64.0;
+        let lerp = |u: u8, idx: usize| -> u8 {
+            (f32::from(u) + (target[idx] - f32::from(u)) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        let candidate = Color32::from_rgb(lerp(base.r(), 0), lerp(base.g(), 1), lerp(base.b(), 2));
+        best = candidate;
+        if bgs
+            .iter()
+            .all(|&bg| contrast_ratio(candidate, bg) >= min_ratio)
+        {
+            break;
+        }
+    }
+    best
+}
+
 fn spec_to_palette(theme_id: ThemeId, text_scale: f32, s: ThemeSpec) -> CockpitPalette {
     let mode = theme_id.mode();
     let accent = rgb(s.accent);
     let accent_alpha = if mode == ThemeMode::Dark { 38 } else { 30 };
     let masthead_bg = rgb(s.masthead_bg);
+    let canvas_bg = rgb(s.canvas_bg);
+    let card_bg = rgb(s.card_bg);
+    let well_bg = rgb(s.well_bg);
+    let text_secondary = ensure_contrast_against(
+        rgb(s.text_secondary),
+        &[card_bg, well_bg, canvas_bg],
+        mode,
+        4.6,
+    );
+    let text_muted =
+        ensure_contrast_against(rgb(s.text_muted), &[card_bg, well_bg, canvas_bg], mode, 4.6);
+    let accent_fg_mode = if rel_luma(accent) > 0.179 {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    let accent_fg = ensure_contrast_against(rgb(s.accent_fg), &[accent], accent_fg_mode, 4.6);
 
     let (masthead_text, masthead_muted, masthead_surface, masthead_surface_hover, masthead_border) =
         if s.dark_masthead_override {
@@ -246,8 +330,8 @@ fn spec_to_palette(theme_id: ThemeId, text_scale: f32, s: ThemeSpec) -> CockpitP
         } else {
             (
                 rgb(s.text_primary),
-                rgb(s.text_secondary),
-                rgb(s.card_bg),
+                text_secondary,
+                card_bg,
                 rgb(s.card_elevated),
                 rgb(s.border_strong),
             )
@@ -257,7 +341,7 @@ fn spec_to_palette(theme_id: ThemeId, text_scale: f32, s: ThemeSpec) -> CockpitP
         theme_id,
         mode,
         text_scale: clamp_text_scale(text_scale),
-        canvas_bg: rgb(s.canvas_bg),
+        canvas_bg,
         masthead_bg,
         masthead_text,
         masthead_muted,
@@ -265,9 +349,9 @@ fn spec_to_palette(theme_id: ThemeId, text_scale: f32, s: ThemeSpec) -> CockpitP
         masthead_surface_hover,
         masthead_border,
         sidebar_bg: rgb(s.sidebar_bg),
-        card_bg: rgb(s.card_bg),
+        card_bg,
         card_elevated: rgb(s.card_elevated),
-        well_bg: rgb(s.well_bg),
+        well_bg,
         border: rgb(s.border),
         border_strong: rgb(s.border_strong),
         accent,
@@ -278,14 +362,14 @@ fn spec_to_palette(theme_id: ThemeId, text_scale: f32, s: ThemeSpec) -> CockpitP
             accent.b(),
             accent_alpha,
         ),
-        accent_fg: rgb(s.accent_fg),
+        accent_fg,
         info: rgb(s.info),
         success: rgb(s.success),
         warning: rgb(s.warning),
         danger: rgb(s.danger),
         text_primary: rgb(s.text_primary),
-        text_secondary: rgb(s.text_secondary),
-        text_muted: rgb(s.text_muted),
+        text_secondary,
+        text_muted,
         term_bg: if theme_id == ThemeId::CockpitLight {
             Color32::from_rgb(16, 19, 24)
         } else {
@@ -318,7 +402,7 @@ pub fn clamp_text_scale(scale: f32) -> f32 {
 
 pub fn clamp_ui_scale(scale: f32) -> f32 {
     if scale.is_finite() {
-        scale.clamp(0.75, 1.75)
+        scale.clamp(0.75, 2.00)
     } else {
         1.0
     }
@@ -355,7 +439,7 @@ impl CockpitPalette {
                 danger: [240, 91, 91],
                 text_primary: [245, 247, 248],
                 text_secondary: [154, 166, 173],
-                text_muted: [108, 120, 128],
+                text_muted: [125, 138, 147],
                 swap_chart: [181, 126, 220],
                 dark_masthead_override: true,
             },
@@ -377,7 +461,7 @@ impl CockpitPalette {
                 danger: [201, 25, 11],
                 text_primary: [21, 24, 26],
                 text_secondary: [78, 88, 95],
-                text_muted: [118, 128, 136],
+                text_muted: [92, 102, 110],
                 swap_chart: [138, 79, 178],
                 dark_masthead_override: true,
             },
@@ -766,7 +850,7 @@ impl CockpitPalette {
     }
 
     pub fn tone_colors(&self, tone: StatusTone) -> (Color32, Color32) {
-        let fg = match tone {
+        let base_fg = match tone {
             StatusTone::Success => self.success,
             StatusTone::Warning => self.warning,
             StatusTone::Danger => self.danger,
@@ -775,7 +859,9 @@ impl CockpitPalette {
             StatusTone::Neutral => self.text_secondary,
         };
         let alpha = if self.mode == ThemeMode::Dark { 34 } else { 26 };
-        let bg = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), alpha);
+        let bg = composite_alpha_over(base_fg, self.card_bg, alpha);
+        let fg =
+            ensure_contrast_against(base_fg, &[bg, self.card_bg, self.well_bg], self.mode, 4.6);
         (fg, bg)
     }
 }
@@ -885,25 +971,6 @@ mod tests {
 
     use super::*;
 
-    fn rel_luma(c: Color32) -> f32 {
-        let lin = |u: u8| {
-            let s = f32::from(u) / 255.0;
-            if s <= 0.03928 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
-    }
-
-    fn contrast_ratio(a: Color32, b: Color32) -> f32 {
-        let la = rel_luma(a);
-        let lb = rel_luma(b);
-        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
-        (hi + 0.05) / (lo + 0.05)
-    }
-
     #[test]
     fn all_themes_have_unique_labels_symmetric_pairs_and_legible_contrast() {
         let mut labels = HashSet::new();
@@ -925,15 +992,47 @@ mod tests {
                 id
             );
             assert!(
+                contrast_ratio(pal.text_secondary, pal.card_bg) >= 4.5,
+                "insufficient secondary contrast for {:?}",
+                id
+            );
+            assert!(
+                contrast_ratio(pal.text_muted, pal.card_bg) >= 4.5,
+                "insufficient muted/card_bg contrast for {:?}",
+                id
+            );
+            assert!(
+                contrast_ratio(pal.text_muted, pal.well_bg) >= 4.5,
+                "insufficient muted/well_bg contrast for {:?}",
+                id
+            );
+            assert!(
                 contrast_ratio(pal.masthead_text, pal.masthead_bg) >= 4.5,
                 "insufficient masthead contrast for {:?}",
                 id
             );
             assert!(
-                contrast_ratio(pal.accent_fg, pal.accent) >= 3.0,
+                contrast_ratio(pal.accent_fg, pal.accent) >= 4.5,
                 "insufficient accent button contrast for {:?}",
                 id
             );
+            for tone in [
+                StatusTone::Success,
+                StatusTone::Warning,
+                StatusTone::Danger,
+                StatusTone::Info,
+                StatusTone::Accent,
+                StatusTone::Neutral,
+            ] {
+                let (fg, bg) = pal.tone_colors(tone);
+                assert!(
+                    contrast_ratio(fg, bg) >= 4.5,
+                    "insufficient pill contrast for {:?}/{:?}: {:.2}:1",
+                    id,
+                    tone,
+                    contrast_ratio(fg, bg)
+                );
+            }
         }
 
         let cat_alias: ThemeId = serde_json::from_str("\"catppuccin-mocha\"").unwrap();
@@ -949,7 +1048,7 @@ mod tests {
         assert_eq!(clamp_text_scale(f32::NAN), 1.0);
 
         assert_eq!(clamp_ui_scale(0.1), 0.75);
-        assert_eq!(clamp_ui_scale(5.0), 1.75);
+        assert_eq!(clamp_ui_scale(5.0), 2.00);
         assert_eq!(clamp_ui_scale(f32::INFINITY), 1.0);
 
         let pal = CockpitPalette::for_theme(ThemeId::TokyoNight, 1.2);

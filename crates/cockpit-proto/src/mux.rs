@@ -16,6 +16,9 @@ use crate::frame::Frame;
 /// Bounded capacity per channel inbox before overflow buffering engages.
 pub const CHANNEL_QUEUE_CAP: usize = 1024;
 
+/// Maximum per-channel overflow backlog before a non-flow-controlled peer is closed.
+pub const MAX_CHANNEL_OVERFLOW: usize = 8192;
+
 /// Events delivered to an open [`RawChannel`].
 #[derive(Debug, Clone)]
 pub enum ChannelEvent {
@@ -61,6 +64,13 @@ enum MuxCmd {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PushStatus {
+    Delivered,
+    Overflowed,
+    CapExceeded,
+}
+
 struct ChannelEntry {
     tx: mpsc::Sender<ChannelEvent>,
     overflow: VecDeque<ChannelEvent>,
@@ -97,19 +107,24 @@ impl ChannelEntry {
 
     /// Enqueues `event` in strict FIFO order without ever awaiting on the receiver,
     /// preventing head-of-line blocking across channels.
-    fn push(&mut self, event: ChannelEvent) -> bool {
+    fn push(&mut self, event: ChannelEvent) -> PushStatus {
+        if self.closing {
+            return PushStatus::Delivered;
+        }
         if self.drain_overflow() {
             match self.tx.try_send(event) {
-                Ok(()) => true,
+                Ok(()) => PushStatus::Delivered,
                 Err(mpsc::error::TrySendError::Full(ev)) => {
                     self.overflow.push_back(ev);
-                    false
+                    PushStatus::Overflowed
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => true,
+                Err(mpsc::error::TrySendError::Closed(_)) => PushStatus::Delivered,
             }
+        } else if self.overflow.len() >= MAX_CHANNEL_OVERFLOW {
+            PushStatus::CapExceeded
         } else {
             self.overflow.push_back(event);
-            false
+            PushStatus::Overflowed
         }
     }
 }
@@ -367,14 +382,36 @@ impl CockpitClient {
 
         ack_rx.await.map_err(|_| CockpitError::TransportClosed)??;
 
+        struct PendingChannelGuard<'a> {
+            id: Option<String>,
+            cmd_tx: &'a mpsc::UnboundedSender<MuxCmd>,
+        }
+
+        impl Drop for PendingChannelGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(id) = self.id.take() {
+                    let _ = self.cmd_tx.send(MuxCmd::CloseAndUnregister {
+                        id,
+                        send_close: true,
+                    });
+                }
+            }
+        }
+
+        let mut guard = PendingChannelGuard {
+            id: Some(id),
+            cmd_tx: &self.inner.cmd_tx,
+        };
+
         let mut buffered = VecDeque::new();
         let mut pongs_sent = 0u64;
         loop {
             match ev_rx.recv().await {
                 Some(ChannelEvent::Ready(info)) => {
+                    let channel_id = guard.id.take().unwrap_or_default();
                     return Ok((
                         RawChannel {
-                            id,
+                            id: channel_id,
                             tx: self.inner.tx.clone(),
                             cmd_tx: self.inner.cmd_tx.clone(),
                             rx: ev_rx,
@@ -387,7 +424,8 @@ impl CockpitClient {
                     ));
                 }
                 Some(ChannelEvent::Ping(extra)) => {
-                    send_channel_pong(&self.inner.tx, &id, extra).await?;
+                    let channel_id = guard.id.as_deref().unwrap_or_default();
+                    send_channel_pong(&self.inner.tx, channel_id, extra).await?;
                     pongs_sent += 1;
                 }
                 Some(
@@ -398,13 +436,17 @@ impl CockpitClient {
                 Some(ChannelEvent::Close {
                     problem, message, ..
                 }) => {
+                    let channel_id = guard.id.take().unwrap_or_default();
                     return Err(CockpitError::ChannelClosed {
-                        channel: id,
+                        channel: channel_id,
                         problem: problem.unwrap_or_else(|| "closed".into()),
                         message: message.unwrap_or_default(),
                     });
                 }
-                None => return Err(CockpitError::TransportClosed),
+                None => {
+                    guard.id.take();
+                    return Err(CockpitError::TransportClosed);
+                }
             }
         }
     }
@@ -609,22 +651,22 @@ async fn run_mux_loop(
                             }
                         }
                         ControlMessage::Ping { channel: Some(ch), extra } => {
-                            if !dispatch_local(&mut channels, &ch, ChannelEvent::Ping(extra)) {
+                            if dispatch_local(&inner, &mut channels, &ch, ChannelEvent::Ping(extra)) {
                                 has_overflow = true;
                             }
                         }
                         ControlMessage::Ready { channel, extra } => {
-                            if !dispatch_local(&mut channels, &channel, ChannelEvent::Ready(extra)) {
+                            if dispatch_local(&inner, &mut channels, &channel, ChannelEvent::Ready(extra)) {
                                 has_overflow = true;
                             }
                         }
                         ControlMessage::Done { channel, extra } => {
-                            if !dispatch_local(&mut channels, &channel, ChannelEvent::Done(extra)) {
+                            if dispatch_local(&inner, &mut channels, &channel, ChannelEvent::Done(extra)) {
                                 has_overflow = true;
                             }
                         }
                         ControlMessage::Ack { channel, bytes, extra } => {
-                            if !dispatch_local(&mut channels, &channel, ChannelEvent::Ack { bytes, extra }) {
+                            if dispatch_local(&inner, &mut channels, &channel, ChannelEvent::Ack { bytes, extra }) {
                                 has_overflow = true;
                             }
                         }
@@ -634,17 +676,27 @@ async fn run_mux_loop(
                             message,
                             extra,
                         } => {
-                            if let Some(entry) = channels.get_mut(&channel) {
-                                let drained = entry.push(ChannelEvent::Close {
+                            if let Some(entry) = channels.get_mut(&channel)
+                                && !entry.closing
+                            {
+                                let close_ev = ChannelEvent::Close {
                                     problem,
                                     message,
                                     extra,
-                                });
-                                if drained {
-                                    channels.remove(&channel);
-                                } else {
-                                    entry.closing = true;
-                                    has_overflow = true;
+                                };
+                                match entry.push(close_ev.clone()) {
+                                    PushStatus::Delivered => {
+                                        channels.remove(&channel);
+                                    }
+                                    PushStatus::Overflowed => {
+                                        entry.closing = true;
+                                        has_overflow = true;
+                                    }
+                                    PushStatus::CapExceeded => {
+                                        entry.overflow.push_back(close_ev);
+                                        entry.closing = true;
+                                        has_overflow = true;
+                                    }
                                 }
                             }
                         }
@@ -689,7 +741,8 @@ async fn run_mux_loop(
                             trace!(?other, "unhandled control message");
                         }
                     }
-                } else if !dispatch_local(
+                } else if dispatch_local(
+                    &inner,
                     &mut channels,
                     &frame.channel,
                     ChannelEvent::Data(frame.payload),
@@ -717,15 +770,36 @@ async fn run_mux_loop(
 }
 
 fn dispatch_local(
+    inner: &ClientInner,
     channels: &mut HashMap<String, ChannelEntry>,
     channel: &str,
     event: ChannelEvent,
 ) -> bool {
-    if let Some(entry) = channels.get_mut(channel) {
-        entry.push(event)
-    } else {
+    let Some(entry) = channels.get_mut(channel) else {
         trace!(%channel, "dropping event for unknown/closed channel");
-        true
+        return false;
+    };
+    match entry.push(event) {
+        PushStatus::Delivered => false,
+        PushStatus::Overflowed => true,
+        PushStatus::CapExceeded => {
+            warn!(
+                %channel,
+                cap = MAX_CHANNEL_OVERFLOW,
+                "channel overflow cap exceeded; closing offending channel"
+            );
+            channels.remove(channel);
+            let ctrl = ControlMessage::Close {
+                channel: Some(channel.to_owned()),
+                problem: Some("too-much-data".into()),
+                message: Some("channel overflow buffer exceeded".into()),
+                extra: Map::new(),
+            };
+            if let Ok(bytes) = ctrl.to_json_bytes() {
+                let _ = inner.tx.try_send(Frame::control(bytes));
+            }
+            false
+        }
     }
 }
 
@@ -969,6 +1043,215 @@ mod tests {
             }
         }
         assert_eq!(count, total_burst);
+        client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn open_raw_channel_cancellation_sends_close_and_unregisters() {
+        let (c2s_tx, c2s_rx) = mpsc::channel(64);
+        let (s2c_tx, s2c_rx) = mpsc::channel(64);
+
+        let server = tokio::spawn(async move { mock_handshake(c2s_rx, s2c_tx).await });
+        let client = CockpitClient::connect(c2s_tx, s2c_rx, InitOptions::default())
+            .await
+            .unwrap();
+        let (mut s_rx, _s_tx) = server.await.unwrap();
+
+        let (open_frame, _) = tokio::join!(
+            s_rx.recv(),
+            tokio::time::timeout(
+                Duration::from_millis(25),
+                client.open_raw_channel("stream", Map::new()),
+            )
+        );
+        let open_frame = open_frame.unwrap();
+        let ControlMessage::Open { channel: ch_id, .. } =
+            ControlMessage::from_json_bytes(&open_frame.payload).unwrap()
+        else {
+            panic!("expected open");
+        };
+
+        let close_frame = tokio::time::timeout(Duration::from_secs(2), s_rx.recv())
+            .await
+            .expect("cancelled open_raw_channel must send close")
+            .unwrap();
+        let ControlMessage::Close {
+            channel: Some(closed_id),
+            ..
+        } = ControlMessage::from_json_bytes(&close_frame.payload).unwrap()
+        else {
+            panic!("expected close for cancelled channel");
+        };
+        assert_eq!(closed_id, ch_id);
+        client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn stalled_consumer_overflow_cap_closes_offending_channel_without_blocking_siblings() {
+        let cap = CHANNEL_QUEUE_CAP + MAX_CHANNEL_OVERFLOW + 128;
+        let (c2s_tx, c2s_rx) = mpsc::channel(64);
+        let (s2c_tx, s2c_rx) = mpsc::channel(cap + 64);
+
+        let server = tokio::spawn(async move { mock_handshake(c2s_rx, s2c_tx).await });
+        let client = CockpitClient::connect(c2s_tx, s2c_rx, InitOptions::default())
+            .await
+            .unwrap();
+        let (mut s_rx, s_tx) = server.await.unwrap();
+
+        let c1 = tokio::spawn({
+            let client = client.clone();
+            async move { client.open_raw_channel("stream", Map::new()).await }
+        });
+        let open1 = s_rx.recv().await.unwrap();
+        let ControlMessage::Open {
+            channel: slow_id, ..
+        } = ControlMessage::from_json_bytes(&open1.payload).unwrap()
+        else {
+            panic!();
+        };
+        s_tx.send(Frame::control(
+            ControlMessage::Ready {
+                channel: slow_id.clone(),
+                extra: Map::new(),
+            }
+            .to_json_bytes()
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+        let (_slow_ch, _) = c1.await.unwrap().unwrap();
+
+        let c2 = tokio::spawn({
+            let client = client.clone();
+            async move { client.open_raw_channel("dbus-json3", Map::new()).await }
+        });
+        let open2 = s_rx.recv().await.unwrap();
+        let ControlMessage::Open {
+            channel: fast_id, ..
+        } = ControlMessage::from_json_bytes(&open2.payload).unwrap()
+        else {
+            panic!();
+        };
+        s_tx.send(Frame::control(
+            ControlMessage::Ready {
+                channel: fast_id.clone(),
+                extra: Map::new(),
+            }
+            .to_json_bytes()
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+        let (mut fast_ch, _) = c2.await.unwrap().unwrap();
+
+        for i in 0..(CHANNEL_QUEUE_CAP + MAX_CHANNEL_OVERFLOW + 8) {
+            s_tx.send(Frame::channel(slow_id.clone(), format!("flood-{i}")))
+                .await
+                .unwrap();
+        }
+
+        let close_frame = tokio::time::timeout(Duration::from_secs(2), s_rx.recv())
+            .await
+            .expect("overflowing channel must trigger peer Close")
+            .unwrap();
+        let ControlMessage::Close {
+            channel: Some(closed_id),
+            problem,
+            ..
+        } = ControlMessage::from_json_bytes(&close_frame.payload).unwrap()
+        else {
+            panic!("expected close frame");
+        };
+        assert_eq!(closed_id, slow_id);
+        assert_eq!(problem.as_deref(), Some("too-much-data"));
+
+        s_tx.send(Frame::channel(fast_id, b"sibling-ok".as_slice()))
+            .await
+            .unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(2), fast_ch.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(ev, ChannelEvent::Data(b) if b.as_ref() == b"sibling-ok"));
+        client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn post_close_frames_while_closing_do_not_trail_close() {
+        let (c2s_tx, c2s_rx) = mpsc::channel(64);
+        let (s2c_tx, s2c_rx) = mpsc::channel(4096);
+
+        let server = tokio::spawn(async move { mock_handshake(c2s_rx, s2c_tx).await });
+        let client = CockpitClient::connect(c2s_tx, s2c_rx, InitOptions::default())
+            .await
+            .unwrap();
+        let (mut s_rx, s_tx) = server.await.unwrap();
+
+        let c1 = tokio::spawn({
+            let client = client.clone();
+            async move { client.open_raw_channel("stream", Map::new()).await }
+        });
+        let open1 = s_rx.recv().await.unwrap();
+        let ControlMessage::Open { channel: ch_id, .. } =
+            ControlMessage::from_json_bytes(&open1.payload).unwrap()
+        else {
+            panic!();
+        };
+        s_tx.send(Frame::control(
+            ControlMessage::Ready {
+                channel: ch_id.clone(),
+                extra: Map::new(),
+            }
+            .to_json_bytes()
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+        let (mut ch, _) = c1.await.unwrap().unwrap();
+
+        let pre_close = CHANNEL_QUEUE_CAP + 16;
+        for i in 0..pre_close {
+            s_tx.send(Frame::channel(ch_id.clone(), format!("ok-{i}")))
+                .await
+                .unwrap();
+        }
+        s_tx.send(Frame::control(
+            ControlMessage::Close {
+                channel: Some(ch_id.clone()),
+                problem: None,
+                message: None,
+                extra: Map::new(),
+            }
+            .to_json_bytes()
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+        s_tx.send(Frame::channel(ch_id, b"stray-after-close".as_slice()))
+            .await
+            .unwrap();
+
+        let mut received = 0usize;
+        let mut saw_close = false;
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(2), ch.recv())
+            .await
+            .unwrap()
+        {
+            match ev {
+                ChannelEvent::Data(b) => {
+                    assert_ne!(b.as_ref(), b"stray-after-close");
+                    received += 1;
+                }
+                ChannelEvent::Close { .. } => {
+                    saw_close = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(received, pre_close);
+        assert!(saw_close);
+        assert!(ch.recv().await.is_none());
         client.shutdown().await;
     }
 }

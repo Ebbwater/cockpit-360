@@ -7,11 +7,17 @@
 #   curl -fsSL https://raw.githubusercontent.com/Ebbwater/cockpit-360/main/deploy/mac/install.sh | bash
 #
 # Optional environment variables:
-#   COCKPIT360_URL          Direct URL to Cockpit-360-macOS.zip
-#   COCKPIT360_REPO         GitHub repo (default: Ebbwater/cockpit-360)
-#   COCKPIT360_VERSION      Release tag, e.g. v0.1.0 (default: latest)
-#   COCKPIT360_INSTALL_DIR  Target Applications dir (default: /Applications)
+#   COCKPIT360_URL                Direct URL to Cockpit-360-macOS.zip
+#   COCKPIT360_REPO               GitHub repo (default: Ebbwater/cockpit-360)
+#   COCKPIT360_VERSION            Release tag, e.g. v0.1.0 (default: latest)
+#   COCKPIT360_INSTALL_DIR        Target Applications dir (default: /Applications)
+#   COCKPIT360_RELEASE_PUBKEY_PEM Optional PEM Ed25519 public key for SHA256SUMS.sig verification
 set -euo pipefail
+
+# Pinned PEM Ed25519 public key for SHA256SUMS.sig verification.
+RELEASE_PUBKEY_PEM="-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAtHQZDNUNSBAtAz3PtKWg+3XJWOMryNZKjoTNXpwuy60=
+-----END PUBLIC KEY-----"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "error: this installer is for macOS only." >&2
@@ -74,6 +80,43 @@ fi
   cd "$WORK_DIR"
   shasum -a 256 -c "$SHA_FILE"
 )
+
+PUBKEY_PEM="${COCKPIT360_RELEASE_PUBKEY_PEM:-$RELEASE_PUBKEY_PEM}"
+if [[ -n "$PUBKEY_PEM" ]]; then
+  command -v openssl >/dev/null || { echo "error: missing openssl required for signature verification" >&2; exit 1; }
+  MANIFEST_URL="${URL%/*}/SHA256SUMS"
+  SIG_URL="${URL%/*}/SHA256SUMS.sig"
+  MANIFEST_FILE="$WORK_DIR/SHA256SUMS"
+  SIG_FILE="$WORK_DIR/SHA256SUMS.sig"
+  SIG_BIN="$WORK_DIR/SHA256SUMS.sig.bin"
+  PUB_FILE="$WORK_DIR/release-pub.pem"
+
+  echo "==> Downloading and verifying Ed25519 release signature"
+  if ! curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 "$MANIFEST_URL" -o "$MANIFEST_FILE"; then
+    echo "error: failed to download signed manifest from $MANIFEST_URL" >&2
+    exit 1
+  fi
+  if ! curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 "$SIG_URL" -o "$SIG_FILE"; then
+    echo "error: failed to download release signature from $SIG_URL" >&2
+    exit 1
+  fi
+  printf '%s\n' "$PUBKEY_PEM" > "$PUB_FILE"
+  tr -d '\r\n' < "$SIG_FILE" | openssl base64 -d -A > "$SIG_BIN"
+  if ! openssl pkeyutl -verify -rawin -pubin -inkey "$PUB_FILE" -in "$MANIFEST_FILE" -sigfile "$SIG_BIN" >/dev/null 2>&1; then
+    echo "error: Ed25519 release manifest signature verification failed" >&2
+    exit 1
+  fi
+  MANIFEST_LINE="$WORK_DIR/manifest-entry.sha256"
+  grep -E "[[:space:]](\\*?)${ASSET}$" "$MANIFEST_FILE" | head -n 1 > "$MANIFEST_LINE" || true
+  if [[ ! -s "$MANIFEST_LINE" ]]; then
+    echo "error: signed SHA256SUMS lacks entry for $ASSET" >&2
+    exit 1
+  fi
+  (
+    cd "$WORK_DIR"
+    shasum -a 256 -c "$MANIFEST_LINE"
+  )
+fi
 
 echo "==> Extracting $APP_NAME"
 mkdir -p "$WORK_DIR/extract"

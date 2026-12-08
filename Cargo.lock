@@ -1096,11 +1096,13 @@ name = "cockpit-ui"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "bytes",
  "clap",
  "cockpit-proto",
  "cockpit-transport",
  "dirs",
+ "ed25519-dalek",
  "eframe",
  "egui",
  "egui_extras",

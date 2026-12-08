@@ -4,7 +4,8 @@ This document states how Cockpit 360 Windows artifacts are distributed and signe
 
 ## Summary
 
-- **GitHub Releases Windows downloads are unsigned.** `Cockpit-360-Windows-x86_64.zip` and `cockpit-360.exe` on [GitHub Releases](https://github.com/Ebbwater/cockpit-360/releases) carry no Authenticode signature. Integrity is published via `.sha256` sidecars (`SHA256SUMS` for cross-built outputs) over HTTPS.
+- **GitHub Releases integrity & detached Ed25519 manifest signing:** Direct archives on [GitHub Releases](https://github.com/Ebbwater/cockpit-360/releases) publish per-asset `.sha256` sidecars and a sorted `SHA256SUMS` manifest. `.github/workflows/release.yml` signs `SHA256SUMS` into `SHA256SUMS.sig` using `COCKPIT360_RELEASE_SIGNING_KEY` in GitHub Secrets, and `updater.rs` (`RELEASE_PUBLIC_KEYS: &[[u8; 32]]`) and `deploy/mac/install.sh` (`RELEASE_PUBKEY_PEM`) verify `SHA256SUMS.sig` against the pinned Ed25519 public key (with `RELEASE_PUBLIC_KEYS` supporting an overlap key list for rotations). Windows direct downloads remain unsigned with Authenticode.
+- **macOS optional Developer ID & notarization hook:** `deploy/mac/package.sh` and `.github/workflows/release.yml` support `APPLE_SIGNING_IDENTITY` / `APPLE_SIGNING_CERT_P12` and `APPLE_NOTARY_KEY_JSON` when provisioned in GitHub Secrets, falling back to ad-hoc signing (`codesign -s -`) until paid Apple credentials are configured.
 - **The Microsoft Store MSIX channel is signed by Microsoft.** The workflow builds and verifies an unsigned MSIX package (`Cockpit-360-<version>-x64.msix`), and Microsoft re-signs submitted packages with a Microsoft certificate during Partner Center publishing.
 - **No paid Authenticode certificate is held.** There is no OV/EV certificate or cloud HSM signing key in use for direct Windows downloads.
 
@@ -34,7 +35,7 @@ Two Windows build recipes exist in this repository:
   Source of truth: `deploy/windows/msix/AppxManifest.xml`.
 - **Unsigned submission artifact:** Partner Center rejects self-signed packages uploaded for Store submission and re-signs accepted packages with a Microsoft certificate. The `store-package` job emits an unsigned `.msix` verified by `deploy/windows/msix/verify-msix.py`.
 - **Hosted WACK verification:** The `wack-gate` job in `.github/workflows/windows-build.yml` copies the unsigned MSIX to `wack-test.msix` on a disposable `windows-latest` runner, creates a one-day self-signed certificate whose subject equals `CN=32700780-5AAE-4D15-A591-B49543B86C16`, validates it with `deploy/windows/msix/wack-cert.ps1`, signs `wack-test.msix` by `/sha1` thumbprint using `deploy/windows/msix/resolve-signtool.ps1`, trusts it in `TrustedPeople`, installs via `Add-AppxPackage`, runs `appcert.exe`, evaluates `wack-report.xml` with `deploy/windows/msix/parse-wack-report.ps1`, and uploads `wack-report.xml`. The throwaway cert disappears with the ephemeral runner and never signs any release artifact.
-- **Pending hosted WACK evidence:** Hosted `wack-gate` execution on `windows-latest` runs on tag/dispatch in GitHub Actions; exact WACK test counts and any optional `Blocked executables` findings (`CreateProcessW` / `cmd.exe` from `plugins.rs` browser launch, `tailscale`, `ssh`, and Rust `std::process::Command`) will be recorded from `wack-report.xml` after the first hosted `windows-build` run.
+- **Hosted WACK verification result (`v0.2.1`):** Hosted `wack-gate` execution on `windows-latest` (`windows-build` run `47773099145` for tag `v0.2.1`) passed with `appcert exit: 0` (`24 tests: 23 PASS, 0 WARNING, 1 FAIL` optional/non-blocking, zero blocking `FAIL` rows).
 
 ## Build Provenance & Integrity Gates
 
