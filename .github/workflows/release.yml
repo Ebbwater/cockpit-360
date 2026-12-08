@@ -249,6 +249,8 @@ jobs:
     needs: [package-macos, package-macos-x64, package-windows, package-linux, package-linux-arm64]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -258,22 +260,59 @@ jobs:
         env:
           SIGNING_KEY: ${{ secrets.COCKPIT360_RELEASE_SIGNING_KEY }}
         run: |
+          set -euo pipefail
+          if [[ -z "${SIGNING_KEY:-}" ]]; then
+            echo "::error::COCKPIT360_RELEASE_SIGNING_KEY is empty. Refusing to publish an unsigned SHA256SUMS manifest."
+            exit 1
+          fi
+          key_file="$(mktemp)"
+          pub_file="$(mktemp)"
+          sig_bin="$(mktemp)"
+          trap 'rm -f "$key_file" "$pub_file" "$sig_bin"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key_file"
           (
             cd release-assets
             LC_ALL=C sha256sum Cockpit-360-* > SHA256SUMS
-            if [[ -n "$SIGNING_KEY" ]]; then
-              key_file="$(mktemp)"
-              pub_file="$(mktemp)"
-              sig_bin="$(mktemp)"
-              trap 'rm -f "$key_file" "$pub_file" "$sig_bin"' EXIT
-              printf '%s\n' "$SIGNING_KEY" > "$key_file"
-              openssl pkeyutl -sign -rawin -inkey "$key_file" -in SHA256SUMS | openssl base64 -A > SHA256SUMS.sig
-              echo "" >> SHA256SUMS.sig
-              openssl pkey -in "$key_file" -pubout -out "$pub_file"
-              tr -d '\r\n' < SHA256SUMS.sig | openssl base64 -d -A > "$sig_bin"
-              openssl pkeyutl -verify -rawin -pubin -inkey "$pub_file" -in SHA256SUMS -sigfile "$sig_bin"
-            fi
+            openssl pkeyutl -sign -rawin -inkey "$key_file" -in SHA256SUMS | openssl base64 -A > SHA256SUMS.sig
+            echo "" >> SHA256SUMS.sig
+            openssl pkey -in "$key_file" -pubout -out "$pub_file"
+            tr -d '\r\n' < SHA256SUMS.sig | openssl base64 -d -A > "$sig_bin"
+            openssl pkeyutl -verify -rawin -pubin -inkey "$pub_file" -in SHA256SUMS -sigfile "$sig_bin"
           )
+          # Prove the signer is a pinned key: derive the raw 32-byte Ed25519
+          # public key (last 32 bytes of the SubjectPublicKeyInfo DER) from
+          # the secret and compare its hex fingerprint with every 32-byte
+          # entry in RELEASE_PUBLIC_KEYS. Fail closed on any mismatch.
+          derived_hex="$(openssl pkey -in "$key_file" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')"
+          if [[ ${#derived_hex} -ne 64 ]]; then
+            echo "::error::Could not derive a 32-byte signing public key fingerprint."
+            exit 1
+          fi
+          echo "SHA256SUMS signing public key fingerprint: $derived_hex"
+          pinned_block="$(awk '/RELEASE_PUBLIC_KEYS/{found=1} found{print} found && /\]\];/{exit}' crates/cockpit-ui/src/updater.rs)"
+          if [[ -z "$pinned_block" ]]; then
+            echo "::error::Could not read RELEASE_PUBLIC_KEYS from crates/cockpit-ui/src/updater.rs."
+            exit 1
+          fi
+          pinned_hex="$(printf '%s\n' "$pinned_block" | { grep -oE '0x[0-9a-fA-F]{2}' || true; } | sed 's/^0x//' | tr '[:upper:]' '[:lower:]' | paste -sd '' -)"
+          if [[ -z "$pinned_hex" || $(( ${#pinned_hex} % 64 )) -ne 0 ]]; then
+            echo "::error::Pinned RELEASE_PUBLIC_KEYS entries are not whole 32-byte keys."
+            exit 1
+          fi
+          matched=0
+          remaining="$pinned_hex"
+          while [[ -n "$remaining" ]]; do
+            candidate="${remaining:0:64}"
+            remaining="${remaining:64}"
+            if [[ "$candidate" == "$derived_hex" ]]; then
+              matched=1
+              break
+            fi
+          done
+          if [[ "$matched" -ne 1 ]]; then
+            echo "::error::Signing key does not match any RELEASE_PUBLIC_KEYS entry in crates/cockpit-ui/src/updater.rs. Refusing to publish."
+            exit 1
+          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
