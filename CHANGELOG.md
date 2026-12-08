@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-08
+
+- Release integrity: sign the release `SHA256SUMS` manifest with Ed25519 (`SHA256SUMS.sig`) and pin the public key in the updater. The updater and the macOS installer verify the signature against the pinned key before use.
+- Accessibility: meet WCAG 2.2 AA contrast for all 19 themes and status pills, allow 200% interface scale, and expose AccessKit roles, a keyboard-operable splitter, live status, and a terminal summary.
+- Protocol: bound channel overflow and close cancelled pending channels.
+- Packaging and CI: add an Xvfb smoke check and declare `libxkbcommon-x11-0` in the `.deb` package, enforce rustfmt, and run installer checksum tests in CI.
+
 ## [0.2.1] - 2026-12-07
 
 - Require a verifiable SHA-256 digest before self-update extraction and restrict release API and asset downloads to HTTPS on `github.com`.
