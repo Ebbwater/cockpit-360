@@ -1,10 +1,10 @@
 # Cockpit 360 — Accessibility Audit
 
 Date: 2026-12-07
-Target: `cockpit-ui` (`v0.2.1` / `feat/post-v021-hardening`, `--features store`, Microsoft Store desktop build)
+Target: `cockpit-ui` (`v0.2.2`, `--features store`, Microsoft Store desktop build)
 Methodology: Automated headless `egui` AccessKit tree & contrast audit ([a11y_tests.rs](../crates/cockpit-ui/tests/a11y_tests.rs)) run against isolated synthetic host fixtures at `1280x800`, plus direct source inspection of `crates/cockpit-ui/src/`.
 
-> **Status summary:** Cockpit 360 exposes a populated AccessKit tree on all views and dialogs, has **zero unnamed interactive input widgets**, passes `egui_kittest::check_accessibility()` across every page and Settings tab, exposes **`76` of `76` Overview painted telemetry strings** (`0` missing), clears **WCAG 2.2 AA (`>= 4.5:1`)** across all 19 themes and all 6 `StatusTone` pill variants, and renders **zero overlapping text runs** at `100%`, `150%`, `175%`, and `200%` scale. Gaps `A-1` through `A-6` are remediated programmatically; live Microsoft Narrator / Windows UI Automation verification on Windows 11 (**Gap A-7**) remains pending manual release QA, so the Store Partner Center accessibility declaration stays unchecked for `v0.2.1`.
+> **Status summary:** Cockpit 360 exposes a populated AccessKit tree on all views and dialogs, has **zero unnamed interactive input widgets**, passes `egui_kittest::check_accessibility()` across every page and Settings tab, exposes **`76` of `76` Overview painted telemetry strings** (`0` missing), clears **WCAG 2.2 AA (`>= 4.5:1`)** across all 19 themes and all 6 `StatusTone` pill variants, and renders **zero overlapping text runs** at `100%`, `150%`, `175%`, and `200%` scale. Gaps `A-1` through `A-6` are remediated programmatically; live Microsoft Narrator / Windows UI Automation verification on Windows 11 (**Gap A-7**) remains pending manual release QA, so the Store Partner Center accessibility declaration stays unchecked for `v0.2.2`.
 
 ---
 
