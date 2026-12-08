@@ -92,3 +92,8 @@ jobs:
         run: |
           pwsh -NoProfile -File deploy/windows/msix/test-resolve-signtool.ps1
           pwsh -NoProfile -File deploy/windows/msix/test-wack-cert.ps1
+
+      - name: Run Store publisher self-tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python -m unittest deploy.windows.msix.test_store_publish

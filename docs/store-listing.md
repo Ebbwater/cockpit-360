@@ -55,14 +55,18 @@ DESIGNED FOR DESKTOP PRODUCTIVITY
 • Free and open source under MIT OR Apache-2.0. Cockpit 360 is an independent client and is not affiliated with or endorsed by Red Hat or the Cockpit Project.
 ```
 
-### What's New (`0.2.0`)
+## What's new in this version
 
-```text
-Initial Microsoft Store release (v0.2.0):
-• Pure-native Windows GPU client (zero bundled browser runtime or non-system DLLs).
-• Full Linux Cockpit protocol support over built-in Rust SSH, OpenSSH tunnels, WebSocket, and Tailscale peer discovery.
-• 19 themes, Quick Jump command palette (Ctrl+K), dockable PTY terminal drawer, and Windows Credential Manager integration.
-• Updates managed directly through the Microsoft Store.
+Applies to the **0.2.2** submission, the first Store release. Partner
+Center's What's new field takes 1500 characters; the block below is 496.
+The automatic publisher reads this block, so keep the plain fence and
+the `- ` bullets.
+
+```
+- Initial Microsoft Store release of Cockpit 360, a native desktop client for Linux Cockpit servers over SSH or WebSocket.
+- Terminal, files, systemd, metrics, journal, storage, network, accounts, and firewall views, with confirmation before destructive changes.
+- 19 themes, Quick Jump palette (Ctrl+K), dockable terminal drawer, and Windows Credential Manager integration.
+- v0.2.2 hardening: signed release manifest verification, WCAG AA contrast across all themes, and 200% interface scaling.
 ```
 
 ### Feature Bullets (Partner Center `Product features`, max 10)
