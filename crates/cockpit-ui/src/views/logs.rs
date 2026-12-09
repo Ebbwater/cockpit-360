@@ -118,7 +118,7 @@ pub fn render_journal(
             ui.checkbox(&mut session.journal_follow, "Follow");
             if ui.button("Clear").clicked() {
                 session.journal_entries.clear();
-                session.selected_journal_idx = None;
+                session.journal_clear_all_selection();
                 session.journal_version = session.journal_version.wrapping_add(1);
             }
         });
@@ -134,6 +134,9 @@ pub fn render_journal(
             &session.journal_search,
         )
         .len();
+    // Drop selected rows hidden by the current filter so copy and
+    // highlight only ever cover visible entries.
+    session.journal_reconcile_selection();
 
     let has_selection = session
         .selected_journal_idx
@@ -181,7 +184,52 @@ fn render_journal_list(
     wide: bool,
     fallback_h: f32,
 ) {
-    card_frame(palette).show(ui, |ui| {
+    // Selection toolbar: count reflects visible (filtered) selection only.
+    let selected_visible = session.journal_visible_selected_indices();
+    let selected_count = selected_visible.len();
+    let copy_text = if selected_count > 0 {
+        session.journal_copy_text()
+    } else {
+        String::new()
+    };
+    ui.horizontal(|ui| {
+        ui.label(format!(
+            "{} selected{}",
+            selected_count,
+            if visible_len != session.journal_entries.len() {
+                format!(" of {} visible", visible_len)
+            } else {
+                String::new()
+            }
+        ));
+        if ui
+            .add_enabled(selected_count > 0, egui::Button::new("Copy Selected"))
+            .clicked()
+        {
+            ui.ctx().copy_text(copy_text.clone());
+        }
+        if ui
+            .add_enabled(visible_len > 0, egui::Button::new("Select All Visible"))
+            .clicked()
+        {
+            session.journal_select_all_visible();
+        }
+        if ui
+            .add_enabled(selected_count > 0, egui::Button::new("Clear Selection"))
+            .clicked()
+        {
+            session.journal_clear_selection();
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Drag or Shift-click to select rows, Ctrl+C to copy")
+                .size(palette.pt(11.0))
+                .color(palette.text_muted),
+        );
+    });
+    ui.add_space(4.0);
+
+    let frame_resp = card_frame(palette).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.set_max_width(ui.available_width());
         let max_h = if wide {
@@ -198,15 +246,21 @@ fn render_journal_list(
                 for idx in range {
                     let real_idx = session.journal_filter_cache.indices[idx];
                     let entry = &session.journal_entries[real_idx];
-                    let is_sel = session.selected_journal_idx == Some(real_idx);
+                    let is_inspector_sel = session.selected_journal_idx == Some(real_idx);
+                    let is_range_sel = session.journal_selected.contains(&real_idx);
                     let (prio_color, tone) = match entry.priority {
                         0..=3 => (palette.danger, StatusTone::Danger),
                         4 => (palette.warning, StatusTone::Warning),
                         5 | 6 => (palette.info, StatusTone::Info),
                         _ => (palette.text_muted, StatusTone::Neutral),
                     };
-                    let row_bg = if is_sel {
+                    // Inspector row keeps the strong accent_tint + stroke;
+                    // range-only rows get a lighter tint so the two states
+                    // stay distinguishable.
+                    let row_bg = if is_inspector_sel {
                         palette.accent_tint
+                    } else if is_range_sel {
+                        palette.accent_tint.gamma_multiply(0.45)
                     } else if idx % 2 == 1 {
                         palette.well_bg
                     } else {
@@ -215,7 +269,7 @@ fn render_journal_list(
 
                     let resp = Frame::new()
                         .fill(row_bg)
-                        .stroke(if is_sel {
+                        .stroke(if is_inspector_sel {
                             Stroke::new(1.0, palette.accent)
                         } else {
                             Stroke::NONE
@@ -245,13 +299,72 @@ fn render_journal_list(
                                 ui.monospace(RichText::new(&entry.message).size(palette.pt(12.0)));
                             });
                         })
-                        .response;
+                        .response
+                        .interact(egui::Sense::click_and_drag());
+
+                    // Drag starts a new range anchored at this row; while
+                    // the primary button is held over any rendered row the
+                    // range extends from the anchor to that row. Rows are
+                    // virtualized, so only rendered rows can be drag targets.
+                    if resp.drag_started_by(egui::PointerButton::Primary) {
+                        session.journal_select_single(real_idx, idx);
+                    } else if session.journal_selection_anchor.is_some()
+                        && ui.input(|i| i.pointer.primary_down())
+                        && ui
+                            .input(|i| i.pointer.hover_pos())
+                            .is_some_and(|pos| resp.rect.contains(pos))
+                    {
+                        // Rect containment, not `resp.contains_pointer()`:
+                        // the drag-source row keeps pointer capture during
+                        // a drag, so other rows may not report hovered.
+                        session.journal_select_range_to(idx);
+                    }
+
                     if resp.clicked() {
-                        session.selected_journal_idx = Some(real_idx);
+                        let mods = ui.input(|i| i.modifiers);
+                        if mods.shift {
+                            if session.journal_selection_anchor.is_none() {
+                                session.journal_select_single(real_idx, idx);
+                            } else {
+                                session.journal_select_range_to(idx);
+                            }
+                        } else if mods.command || mods.ctrl {
+                            session.journal_toggle_single(real_idx, idx);
+                        } else {
+                            session.journal_select_single(real_idx, idx);
+                        }
                     }
                 }
             });
     });
+
+    handle_journal_copy_shortcut(ui, session, frame_resp.response.rect);
+}
+
+/// Ctrl+C / Cmd+C over the journal list copies the visible selection.
+/// Skipped while a text field has focus (search box, inspector JSON) so
+/// those copies keep working, and skipped when the pointer is over the
+/// inspector so a selectable-message copy is not overwritten.
+fn handle_journal_copy_shortcut(ui: &mut Ui, session: &HostSessionState, list_rect: egui::Rect) {
+    let focused_some = ui.ctx().memory(|mem| mem.focused().is_some());
+    if focused_some {
+        return;
+    }
+    let pointer_in_list = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|pos| list_rect.contains(pos));
+    if !pointer_in_list {
+        return;
+    }
+    let copy_event = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+    let key_copy =
+        ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::C));
+    if copy_event || key_copy {
+        let text = session.journal_copy_text();
+        if !text.is_empty() {
+            ui.ctx().copy_text(text);
+        }
+    }
 }
 
 fn render_journal_inspector(
@@ -269,6 +382,10 @@ fn render_journal_inspector(
     let Some(entry) = session.journal_entries.get(idx).cloned() else {
         return;
     };
+    // Computed before `cockpit_card` so the body closure does not capture
+    // `session` (the header closure already borrows it mutably).
+    let selected_count = session.journal_visible_selected_indices().len();
+    let selected_copy_text = session.journal_copy_text();
 
     cockpit_card(
         ui,
@@ -276,13 +393,25 @@ fn render_journal_inspector(
         "Journal Entry Details",
         |ui| {
             if ui.small_button("Close").clicked() {
+                // Field-level writes only: the body closure also captures
+                // `session`, so a whole-`session` method call here would
+                // conflict with it.
                 session.selected_journal_idx = None;
+                session.journal_selected.clear();
+                session.journal_selection_anchor = None;
             }
         },
         |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("Copy Message").clicked() {
                     ui.ctx().copy_text(entry.message.clone());
+                }
+                if selected_count > 1
+                    && ui
+                        .small_button(format!("Copy Selected ({})", selected_count))
+                        .clicked()
+                {
+                    ui.ctx().copy_text(selected_copy_text.clone());
                 }
                 if ui.small_button("Copy Raw JSON").clicked() {
                     ui.ctx().copy_text(entry.raw_json.clone());
@@ -340,7 +469,11 @@ fn render_journal_inspector(
                 .inner_margin(8.0)
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(&entry.message).monospace()).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(&entry.message).monospace())
+                            .wrap()
+                            .selectable(true),
+                    );
                 });
 
             ui.add_space(8.0);

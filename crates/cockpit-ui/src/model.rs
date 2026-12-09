@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use clap::ValueEnum;
 use cockpit_proto::{AuthorizeChallenge, ServerInfo, SuperuserPrompt, SuperuserState};
@@ -720,6 +720,66 @@ impl JournalFilterCache {
     }
 }
 
+/// Real entry indices for the inclusive filtered-index range `anchor..=target`.
+/// Returns an empty vec if either bound is outside `visible`.
+pub fn journal_range_real_indices(visible: &[usize], anchor: usize, target: usize) -> Vec<usize> {
+    if anchor >= visible.len() || target >= visible.len() {
+        return Vec::new();
+    }
+    let (lo, hi) = if anchor <= target {
+        (anchor, target)
+    } else {
+        (target, anchor)
+    };
+    visible[lo..=hi].to_vec()
+}
+
+/// Drop selected real indices that are no longer visible in the filtered view.
+pub fn reconcile_journal_selection(selected: &mut BTreeSet<usize>, visible: &[usize]) {
+    selected.retain(|idx| visible.contains(idx));
+}
+
+/// Shift selected real indices down after `excess` entries were drained from
+/// the front of the entry list. Indices below the drain point are dropped.
+pub fn shift_journal_selection_after_drain(
+    selected: &BTreeSet<usize>,
+    excess: usize,
+) -> BTreeSet<usize> {
+    selected
+        .iter()
+        .filter_map(|idx| idx.checked_sub(excess))
+        .collect()
+}
+
+/// One journal entry as a plain-text copy line:
+/// `timestamp priority unit message` (unit omitted when empty).
+pub fn format_journal_entry_line(entry: &JournalEntry) -> String {
+    let priority = crate::widgets::priority_short(entry.priority);
+    if entry.unit.is_empty() {
+        format!("{} {} {}", entry.timestamp_display, priority, entry.message)
+    } else {
+        format!(
+            "{} {} {} {}",
+            entry.timestamp_display, priority, entry.unit, entry.message
+        )
+    }
+}
+
+/// Copy text for `real_indices` (in the given order), one entry per line.
+/// Out-of-bounds indices are skipped.
+pub fn format_journal_copy(entries: &[JournalEntry], real_indices: &[usize]) -> String {
+    let mut out = String::new();
+    for &idx in real_indices {
+        if let Some(entry) = entries.get(idx) {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format_journal_entry_line(entry));
+        }
+    }
+    out
+}
+
 /// Commands dispatched from the `egui` main thread to the background `tokio` runtime.
 #[derive(Debug)]
 pub enum UiCommand {
@@ -1303,6 +1363,12 @@ pub struct HostSessionState {
     pub journal_search: String,
     pub journal_priority_max: u8,
     pub selected_journal_idx: Option<usize>,
+    /// Multi-row journal selection as real entry indices. Only entries that
+    /// are currently visible in the filtered view are copied or rendered
+    /// selected; see `journal_reconcile_selection`.
+    pub journal_selected: BTreeSet<usize>,
+    /// Anchor row (filtered index) for Shift-click and drag range selection.
+    pub journal_selection_anchor: Option<usize>,
 
     // Storage & Networking
     pub mounts: Vec<MountInfo>,
@@ -1483,6 +1549,8 @@ impl HostSessionState {
             journal_search: String::new(),
             journal_priority_max: 7,
             selected_journal_idx: None,
+            journal_selected: BTreeSet::new(),
+            journal_selection_anchor: None,
             mounts: Vec::new(),
             block_devices: Vec::new(),
             selected_block_idx: None,
@@ -1569,6 +1637,125 @@ impl HostSessionState {
         }
     }
 
+    /// Selected real entry indices that are visible in the current filtered
+    /// view, in visible order. Hidden entries are never included.
+    pub fn journal_visible_selected_indices(&self) -> Vec<usize> {
+        self.journal_filter_cache
+            .indices
+            .iter()
+            .copied()
+            .filter(|idx| self.journal_selected.contains(idx))
+            .collect()
+    }
+
+    /// Plain-text copy payload: the visible multi-row selection, or the
+    /// single inspector entry when it is visible and nothing else is
+    /// selected. Empty when there is nothing visible to copy.
+    pub fn journal_copy_text(&self) -> String {
+        let visible = self.journal_visible_selected_indices();
+        if !visible.is_empty() {
+            return format_journal_copy(&self.journal_entries, &visible);
+        }
+        if let Some(idx) = self.selected_journal_idx
+            && self.journal_filter_cache.indices.contains(&idx)
+        {
+            return format_journal_copy(&self.journal_entries, &[idx]);
+        }
+        String::new()
+    }
+
+    /// Drop selection entries that are no longer visible (filter change,
+    /// cleared entries) and clamp the anchor into the visible range.
+    pub fn journal_reconcile_selection(&mut self) {
+        // Clone the visible indices so the retain does not borrow the
+        // filter cache while `self` is mutably borrowed.
+        let visible = self.journal_filter_cache.indices.clone();
+        reconcile_journal_selection(&mut self.journal_selected, &visible);
+        if let Some(anchor) = self.journal_selection_anchor
+            && anchor >= visible.len()
+        {
+            self.journal_selection_anchor = visible.len().checked_sub(1);
+        }
+        if let Some(idx) = self.selected_journal_idx
+            && idx >= self.journal_entries.len()
+        {
+            self.selected_journal_idx = None;
+        }
+    }
+
+    /// Single-row selection: inspector entry, range set, and anchor move to
+    /// the clicked row (`filtered_idx` is its position in the visible list).
+    pub fn journal_select_single(&mut self, real_idx: usize, filtered_idx: usize) {
+        self.selected_journal_idx = Some(real_idx);
+        self.journal_selected.clear();
+        self.journal_selected.insert(real_idx);
+        self.journal_selection_anchor = Some(filtered_idx);
+    }
+
+    /// Toggle one row in the range set (Ctrl/Cmd-click). The toggled row
+    /// becomes the inspector entry and the anchor.
+    pub fn journal_toggle_single(&mut self, real_idx: usize, filtered_idx: usize) {
+        if !self.journal_selected.remove(&real_idx) {
+            self.journal_selected.insert(real_idx);
+        }
+        self.selected_journal_idx = Some(real_idx);
+        self.journal_selection_anchor = Some(filtered_idx);
+    }
+
+    /// Extend the range set from the anchor to `target_filtered`, keeping
+    /// the anchor fixed. The target row becomes the inspector entry.
+    pub fn journal_select_range_to(&mut self, target_filtered: usize) {
+        let Some(anchor) = self.journal_selection_anchor else {
+            return;
+        };
+        let real =
+            journal_range_real_indices(&self.journal_filter_cache.indices, anchor, target_filtered);
+        if real.is_empty() {
+            return;
+        }
+        self.journal_selected = real.iter().copied().collect();
+        if let Some(&target_real) = self.journal_filter_cache.indices.get(target_filtered) {
+            self.selected_journal_idx = Some(target_real);
+        }
+    }
+
+    /// Select every currently visible (filtered) entry.
+    pub fn journal_select_all_visible(&mut self) {
+        self.journal_selected = self.journal_filter_cache.indices.iter().copied().collect();
+        if self.journal_selection_anchor.is_none() {
+            self.journal_selection_anchor = Some(0);
+        }
+    }
+
+    /// Clear the multi-row selection and anchor. The inspector entry
+    /// (`selected_journal_idx`) is left unchanged.
+    pub fn journal_clear_selection(&mut self) {
+        self.journal_selected.clear();
+        self.journal_selection_anchor = None;
+    }
+
+    /// Clear all journal selection state, including the inspector entry.
+    pub fn journal_clear_all_selection(&mut self) {
+        self.journal_clear_selection();
+        self.selected_journal_idx = None;
+    }
+
+    /// Adjust selection after `excess` entries were drained from the front
+    /// of `journal_entries` (streaming cap). Call after the drain.
+    pub fn journal_on_entries_drained(&mut self, excess: usize) {
+        if excess == 0 {
+            return;
+        }
+        self.journal_selected = shift_journal_selection_after_drain(&self.journal_selected, excess);
+        if let Some(idx) = self.selected_journal_idx {
+            self.selected_journal_idx = idx.checked_sub(excess);
+        }
+        // Filtered positions shift with the drain; the anchor is only an
+        // approximate range origin, so drop it rather than extend from a
+        // row that now holds a different entry.
+        self.journal_selection_anchor = None;
+    }
+
     pub fn display_name(&self) -> &str {
         if !self.overview.hostname.is_empty() {
             &self.overview.hostname
@@ -1612,5 +1799,197 @@ impl HostSessionState {
 
     pub fn find_terminal_mut(&mut self, tab_id: u64) -> Option<&mut TerminalTabState> {
         self.terminal_tabs.iter_mut().find(|t| t.id == tab_id)
+    }
+}
+
+#[cfg(test)]
+mod journal_selection_tests {
+    use super::*;
+
+    fn entry(ts: &str, priority: u8, unit: &str, message: &str) -> JournalEntry {
+        JournalEntry {
+            timestamp_display: ts.to_owned(),
+            priority,
+            unit: unit.to_owned(),
+            message: message.to_owned(),
+            pid: String::new(),
+            boot_id: String::new(),
+            syslog_identifier: String::new(),
+            raw_json: String::new(),
+        }
+    }
+
+    fn sample_entries() -> Vec<JournalEntry> {
+        vec![
+            entry("10:00:01", 6, "caddy.service", "started"),
+            entry("10:00:02", 4, "sshd.service", "failed password"),
+            entry("10:00:03", 3, "caddy.service", "tls reload failed"),
+            entry("10:00:04", 7, "cron.service", "job done"),
+        ]
+    }
+
+    #[test]
+    fn range_maps_filtered_indices_to_real_indices() {
+        // Filtered view shows entries 0, 2, 3 (entry 1 hidden by search).
+        let visible = [0usize, 2, 3];
+        assert_eq!(journal_range_real_indices(&visible, 0, 1), vec![0, 2]);
+        assert_eq!(journal_range_real_indices(&visible, 2, 0), vec![0, 2, 3]);
+        assert_eq!(journal_range_real_indices(&visible, 1, 1), vec![2]);
+    }
+
+    #[test]
+    fn range_out_of_bounds_is_empty() {
+        let visible = [5usize, 9];
+        assert!(journal_range_real_indices(&visible, 0, 2).is_empty());
+        assert!(journal_range_real_indices(&visible, 7, 0).is_empty());
+    }
+
+    #[test]
+    fn reconcile_drops_hidden_entries() {
+        let mut selected: BTreeSet<usize> = [0, 1, 2, 3].into_iter().collect();
+        reconcile_journal_selection(&mut selected, &[2, 3]);
+        assert_eq!(selected, [2, 3].into_iter().collect::<BTreeSet<_>>());
+    }
+
+    #[test]
+    fn drain_shift_drops_drained_and_shifts_rest() {
+        let selected: BTreeSet<usize> = [0, 1, 3, 7].into_iter().collect();
+        let shifted = shift_journal_selection_after_drain(&selected, 2);
+        assert_eq!(shifted, [1, 5].into_iter().collect::<BTreeSet<_>>());
+    }
+
+    #[test]
+    fn copy_format_is_one_line_per_entry_in_order() {
+        let entries = sample_entries();
+        let text = format_journal_copy(&entries, &[3, 0, 99]);
+        assert_eq!(
+            text,
+            "10:00:04 DBG cron.service job done\n10:00:01 INFO caddy.service started"
+        );
+    }
+
+    #[test]
+    fn copy_format_omits_empty_unit() {
+        let entries = vec![entry("11:00:00", 5, "", "kernel msg")];
+        assert_eq!(
+            format_journal_copy(&entries, &[0]),
+            "11:00:00 NOTE kernel msg"
+        );
+    }
+
+    #[test]
+    fn session_copy_excludes_filtered_out_selection() {
+        let mut session = HostSessionState::new(
+            1,
+            crate::profiles::ConnectionProfile::new_local("test"),
+            ViewTab::Logs,
+            None,
+        );
+        session.journal_entries = sample_entries();
+        session.journal_version = 1;
+        // Search "caddy" leaves entries 0 and 2 visible.
+        session.journal_search = "caddy".to_owned();
+        session
+            .journal_filter_cache
+            .update(&session.journal_entries, 1, "caddy");
+        assert_eq!(session.journal_filter_cache.indices, vec![0, 2]);
+
+        // Range-select both visible rows via filtered indices 0..=1.
+        session.journal_select_single(0, 0);
+        session.journal_select_range_to(1);
+        assert_eq!(session.journal_visible_selected_indices(), vec![0, 2]);
+        assert_eq!(
+            session.journal_copy_text(),
+            "10:00:01 INFO caddy.service started\n10:00:03 ERR caddy.service tls reload failed"
+        );
+        assert_eq!(session.selected_journal_idx, Some(2));
+
+        // Narrow the filter so entry 2 is hidden: reconcile drops it and
+        // the copy payload shrinks to the still-visible entry only.
+        session.journal_search = "started".to_owned();
+        session.journal_filter_cache.update(
+            &session.journal_entries,
+            1,
+            &session.journal_search.clone(),
+        );
+        session.journal_reconcile_selection();
+        assert_eq!(session.journal_visible_selected_indices(), vec![0]);
+        assert_eq!(
+            session.journal_copy_text(),
+            "10:00:01 INFO caddy.service started"
+        );
+    }
+
+    #[test]
+    fn session_single_fallback_copy_requires_visible_entry() {
+        let mut session = HostSessionState::new(
+            1,
+            crate::profiles::ConnectionProfile::new_local("test"),
+            ViewTab::Logs,
+            None,
+        );
+        session.journal_entries = sample_entries();
+        session.journal_search = "caddy".to_owned();
+        session
+            .journal_filter_cache
+            .update(&session.journal_entries, 1, "caddy");
+        // Inspector entry 1 (sshd) is hidden by the filter.
+        session.selected_journal_idx = Some(1);
+        assert_eq!(session.journal_copy_text(), "");
+        // Visible inspector entry copies as a single line.
+        session.selected_journal_idx = Some(2);
+        assert_eq!(
+            session.journal_copy_text(),
+            "10:00:03 ERR caddy.service tls reload failed"
+        );
+    }
+
+    #[test]
+    fn session_toggle_and_select_all_visible() {
+        let mut session = HostSessionState::new(
+            1,
+            crate::profiles::ConnectionProfile::new_local("test"),
+            ViewTab::Logs,
+            None,
+        );
+        session.journal_entries = sample_entries();
+        session.journal_search = "caddy".to_owned();
+        session
+            .journal_filter_cache
+            .update(&session.journal_entries, 1, "caddy");
+
+        session.journal_toggle_single(0, 0);
+        session.journal_toggle_single(2, 1);
+        assert_eq!(session.journal_visible_selected_indices(), vec![0, 2]);
+        // Toggling the same row again removes it.
+        session.journal_toggle_single(0, 0);
+        assert_eq!(session.journal_visible_selected_indices(), vec![2]);
+
+        session.journal_select_all_visible();
+        assert_eq!(session.journal_visible_selected_indices(), vec![0, 2]);
+
+        session.journal_clear_all_selection();
+        assert!(session.journal_selected.is_empty());
+        assert_eq!(session.selected_journal_idx, None);
+        assert_eq!(session.journal_selection_anchor, None);
+    }
+
+    #[test]
+    fn session_drain_shifts_selection() {
+        let mut session = HostSessionState::new(
+            1,
+            crate::profiles::ConnectionProfile::new_local("test"),
+            ViewTab::Logs,
+            None,
+        );
+        session.journal_entries = sample_entries();
+        session.journal_select_single(3, 3);
+        session.journal_on_entries_drained(2);
+        assert_eq!(session.selected_journal_idx, Some(1));
+        assert_eq!(
+            session.journal_selected,
+            [1].into_iter().collect::<BTreeSet<_>>()
+        );
+        assert_eq!(session.journal_selection_anchor, None);
     }
 }
