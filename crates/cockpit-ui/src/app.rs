@@ -834,7 +834,7 @@ impl CockpitApp {
                     if let Some(s) = self.find_session_mut(session_id) {
                         if reset {
                             s.journal_entries.clear();
-                            s.selected_journal_idx = None;
+                            s.journal_clear_all_selection();
                             s.journal_streaming =
                                 s.journal_range == crate::model::JournalTimeRange::LiveTail;
                         }
@@ -843,6 +843,7 @@ impl CockpitApp {
                         if s.journal_entries.len() > MAX_JOURNAL {
                             let excess = s.journal_entries.len() - MAX_JOURNAL;
                             s.journal_entries.drain(..excess);
+                            s.journal_on_entries_drained(excess);
                         }
                         s.journal_version = s.journal_version.wrapping_add(1);
                     }
