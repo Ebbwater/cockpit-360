@@ -56,7 +56,7 @@ fn ebbtop_host_from_ssh_target(target: &str) -> Option<String> {
         None => target,
     };
     let end = after_user
-        .find(|c| c == '/' || c == '?' || c == '#')
+        .find(&['/', '?', '#'][..])
         .unwrap_or(after_user.len());
     ebbtop_host_from_hostport(&after_user[..end])
 }
@@ -71,7 +71,7 @@ fn ebbtop_host_from_url(url: &str) -> Option<String> {
         None => url,
     };
     let authority_end = after_scheme
-        .find(|c| c == '/' || c == '?' || c == '#')
+        .find(&['/', '?', '#'][..])
         .unwrap_or(after_scheme.len());
     let authority = &after_scheme[..authority_end];
     let hostport = match authority.rfind('@') {

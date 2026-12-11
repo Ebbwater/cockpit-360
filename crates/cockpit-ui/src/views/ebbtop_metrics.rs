@@ -333,79 +333,71 @@ pub fn render_ebbtop_metrics(
             }
 
             // GPUs (only when the agent reports any).
-            if let Some(gpus) = &m.gpus {
-                if !gpus.is_empty() {
-                    ui.add_space(12.0);
-                    section_label(ui, palette, "GPUs");
-                    for gpu in gpus {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(&gpu.name)
-                                .size(palette.pt(12.5))
-                                .strong()
-                                .color(palette.text_primary),
-                        );
-                        let util = gpu.utilization_gpu_pct as f64;
-                        let vram_pct = pct_of(gpu.mem_used_bytes, gpu.mem_total_bytes);
-                        let vram_text = format!(
-                            "{} / {} ({vram_pct:.1}%)",
-                            format_bytes(gpu.mem_used_bytes),
-                            format_bytes(gpu.mem_total_bytes)
-                        );
-                        Grid::new(format!("ebbtop_gpu_{}", gpu.name))
-                            .num_columns(2)
-                            .spacing([14.0, 5.0])
-                            .show(ui, |ui| {
-                                kv_row(ui, palette, "Utilization", &format!("{util:.0}%"), true);
-                                kv_row(ui, palette, "VRAM", &vram_text, true);
-                                if let Some(temp) = gpu.temperature_c {
-                                    kv_row(
-                                        ui,
-                                        palette,
-                                        "Temperature",
-                                        &format!("{temp:.1} °C"),
-                                        true,
-                                    );
-                                }
-                            });
-                        let util_label = format!("{} utilization: {util:.0}%", gpu.name);
-                        segmented_bar(
-                            ui,
-                            palette,
-                            8.0,
-                            &[((util / 100.0) as f32, palette.accent, &util_label)],
-                        );
-                        ui.add_space(4.0);
-                        let vram_label = format!("{} VRAM: {vram_text}", gpu.name);
-                        segmented_bar(
-                            ui,
-                            palette,
-                            8.0,
-                            &[(
-                                frac_of(gpu.mem_used_bytes, gpu.mem_total_bytes),
-                                palette.chart_mem_cached,
-                                &vram_label,
-                            )],
-                        );
+            if let Some(gpus) = m.gpus.as_ref().filter(|g| !g.is_empty()) {
+                ui.add_space(12.0);
+                section_label(ui, palette, "GPUs");
+                for gpu in gpus {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(&gpu.name)
+                            .size(palette.pt(12.5))
+                            .strong()
+                            .color(palette.text_primary),
+                    );
+                    let util = gpu.utilization_gpu_pct as f64;
+                    let vram_pct = pct_of(gpu.mem_used_bytes, gpu.mem_total_bytes);
+                    let vram_text = format!(
+                        "{} / {} ({vram_pct:.1}%)",
+                        format_bytes(gpu.mem_used_bytes),
+                        format_bytes(gpu.mem_total_bytes)
+                    );
+                    Grid::new(format!("ebbtop_gpu_{}", gpu.name))
+                        .num_columns(2)
+                        .spacing([14.0, 5.0])
+                        .show(ui, |ui| {
+                            kv_row(ui, palette, "Utilization", &format!("{util:.0}%"), true);
+                            kv_row(ui, palette, "VRAM", &vram_text, true);
+                            if let Some(temp) = gpu.temperature_c {
+                                kv_row(ui, palette, "Temperature", &format!("{temp:.1} °C"), true);
+                            }
+                        });
+                    let util_label = format!("{} utilization: {util:.0}%", gpu.name);
+                    segmented_bar(
+                        ui,
+                        palette,
+                        8.0,
+                        &[((util / 100.0) as f32, palette.accent, &util_label)],
+                    );
+                    ui.add_space(4.0);
+                    let vram_label = format!("{} VRAM: {vram_text}", gpu.name);
+                    segmented_bar(
+                        ui,
+                        palette,
+                        8.0,
+                        &[(
+                            frac_of(gpu.mem_used_bytes, gpu.mem_total_bytes),
+                            palette.chart_mem_cached,
+                            &vram_label,
+                        )],
+                    );
 
-                        ui.add_space(6.0);
-                        let gpu_points: Vec<(u64, f64)> = state
-                            .gpu_pct
-                            .get(&gpu.name)
-                            .map(|ring| ring.iter().copied().collect())
-                            .unwrap_or_default();
-                        line_graph_styled(
-                            ui,
-                            palette,
-                            &format!("{} utilization history", gpu.name),
-                            palette.accent,
-                            &gpu_points,
-                            &gaps,
-                            100.0,
-                            64.0,
-                            &|v| format!("{v:.1}%"),
-                        );
-                    }
+                    ui.add_space(6.0);
+                    let gpu_points: Vec<(u64, f64)> = state
+                        .gpu_pct
+                        .get(&gpu.name)
+                        .map(|ring| ring.iter().copied().collect())
+                        .unwrap_or_default();
+                    line_graph_styled(
+                        ui,
+                        palette,
+                        &format!("{} utilization history", gpu.name),
+                        palette.accent,
+                        &gpu_points,
+                        &gaps,
+                        100.0,
+                        64.0,
+                        &|v| format!("{v:.1}%"),
+                    );
                 }
             }
         },
@@ -764,6 +756,7 @@ fn line_graph(
 /// diagonal hatching -- and no line segment joins two samples across a
 /// gap, so an outage never reads as data. The accessible summary always
 /// names the latest value, the scale and any gap, never color alone.
+#[allow(clippy::too_many_arguments)]
 fn line_graph_styled(
     ui: &mut Ui,
     palette: &CockpitPalette,
@@ -932,25 +925,25 @@ fn line_graph_styled(
     });
 
     // Hover crosshair snapped to the nearest sample, like the shared chart.
-    if let Some(hover) = resp.hover_pos() {
-        if plot.contains(hover) {
-            let mut best: Option<(u64, f64, f32)> = None;
-            for &(t, v) in points {
-                let x = x_at(t);
-                let dist = (x - hover.x).abs();
-                if best.is_none_or(|(_, _, d)| dist < d) {
-                    best = Some((t, finite_or_zero(v), dist));
-                }
+    if let Some(hover) = resp.hover_pos()
+        && plot.contains(hover)
+    {
+        let mut best: Option<(u64, f64, f32)> = None;
+        for &(t, v) in points {
+            let x = x_at(t);
+            let dist = (x - hover.x).abs();
+            if best.is_none_or(|(_, _, d)| dist < d) {
+                best = Some((t, finite_or_zero(v), dist));
             }
-            if let Some((t, v, _)) = best {
-                let x = x_at(t);
-                painter.line_segment(
-                    [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
-                    Stroke::new(1.0, palette.text_muted),
-                );
-                painter.circle_filled(Pos2::new(x, y_at(v)), 3.0, color);
-                resp.on_hover_text(format!("{label}: {}", value_fmt(v)));
-            }
+        }
+        if let Some((t, v, _)) = best {
+            let x = x_at(t);
+            painter.line_segment(
+                [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+                Stroke::new(1.0, palette.text_muted),
+            );
+            painter.circle_filled(Pos2::new(x, y_at(v)), 3.0, color);
+            resp.on_hover_text(format!("{label}: {}", value_fmt(v)));
         }
     }
 }

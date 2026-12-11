@@ -32,10 +32,11 @@ use crate::profiles::{ConnectionProfile, TransportKind, discover_tailscale_peers
 use crate::webview::{PluginProxyHandle, start_plugin_proxy};
 
 mod collectors;
+pub mod ebbtop;
+pub mod ebbtop_install;
+pub mod ebbtop_pairing;
 mod plugin_data;
 pub mod plugins_zfs;
-pub mod ebbtop_pairing;
-pub mod ebbtop_install;
 
 use collectors::{
     collect_accounts, collect_hardware_info, collect_overview_snapshot, collect_storage_and_net,
@@ -119,6 +120,11 @@ pub(crate) struct SessionRuntime {
     terminal_txs: Mutex<HashMap<u64, mpsc::UnboundedSender<TerminalControl>>>,
     plugin_pty_tx: Mutex<Option<mpsc::UnboundedSender<TerminalControl>>>,
     event_tasks: Mutex<Vec<JoinHandle<()>>>,
+    pub(crate) profile_id: String,
+    pub(crate) ebbtop_url: String,
+    pub(crate) ebbtop_host: String,
+    pub(crate) ebbtop_scope: Mutex<ebbtop_core::client::Scope>,
+    ebbtop_handle: Mutex<Option<ebbtop::EbbtopSessionHandle>>,
 }
 
 enum TerminalControl {
@@ -153,6 +159,9 @@ impl SessionRuntime {
         }
         for h in self.event_tasks.lock().await.drain(..) {
             h.abort();
+        }
+        if let Some(handle) = self.ebbtop_handle.lock().await.take() {
+            handle.task.abort();
         }
         self.client.shutdown().await;
     }
@@ -1933,6 +1942,193 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                 }),
             }
         }
+        UiCommand::RefreshZfs { session_id } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let zfs = plugins_zfs::fetch_zfs(&rt.client).await;
+            state.emit(UiEvent::ZfsUpdated {
+                session_id,
+                state: zfs,
+            });
+        }
+        UiCommand::ConnectEbbtop { session_id } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            start_ebbtop_session(&state, &rt, session_id).await;
+        }
+        UiCommand::DisconnectEbbtop { session_id } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            if let Some(handle) = rt.ebbtop_handle.lock().await.take() {
+                handle.task.abort();
+            }
+        }
+        UiCommand::EbbtopKill {
+            session_id,
+            pid,
+            start_ms,
+            signal,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let sig = if signal.eq_ignore_ascii_case("INT") {
+                ebbtop_core::wire::KillSignal::Int
+            } else {
+                ebbtop_core::wire::KillSignal::Term
+            };
+            let job = ebbtop_core::wire::KillJob {
+                pid,
+                start_time_ms: start_ms,
+                signal: sig,
+            };
+            let sent = {
+                let guard = rt.ebbtop_handle.lock().await;
+                match guard.as_ref() {
+                    Some(handle) => handle.kill_tx.send(job).is_ok(),
+                    None => false,
+                }
+            };
+            if !sent {
+                state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: "EbbTop agent is not connected".to_owned(),
+                    is_error: true,
+                });
+            }
+        }
+        UiCommand::EbbtopProbe { session_id, base } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let token =
+                crate::secrets::load_password(&crate::secrets::ebbtop_account(&rt.profile_id));
+            match ebbtop::probe_ebbtop(&base, token.as_deref()).await {
+                Ok(ok) => state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: format!("EbbTop agent reachable at {base} (host: {})", ok.hostname),
+                    is_error: false,
+                }),
+                Err(err) => {
+                    let diag = ebbtop_core::client::Diagnosis::from_error(&err);
+                    state.emit(UiEvent::ActionResult {
+                        session_id,
+                        message: format!("EbbTop probe failed: {}", diag.message()),
+                        is_error: true,
+                    });
+                }
+            }
+        }
+        UiCommand::EbbtopPair {
+            session_id,
+            base,
+            code,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            match ebbtop_pairing::pair_with_agent(&base, &code, "cockpit-360").await {
+                Ok(resp) => {
+                    crate::secrets::store_password(
+                        &crate::secrets::ebbtop_account(&rt.profile_id),
+                        &resp.token,
+                    );
+                    *rt.ebbtop_scope.lock().await =
+                        ebbtop_core::client::Scope::from_wire(&resp.scope);
+                    state.emit(UiEvent::ActionResult {
+                        session_id,
+                        message: format!(
+                            "Paired with EbbTop agent at {} (scope {})",
+                            resp.host, resp.scope
+                        ),
+                        is_error: false,
+                    });
+                    start_ebbtop_session(&state, &rt, session_id).await;
+                }
+                Err(err) => state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: format!("EbbTop pairing failed: {}", err.headline()),
+                    is_error: true,
+                }),
+            }
+        }
+        UiCommand::EbbtopMintPairCode { session_id } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            match ebbtop_pairing::mint_pair_code(&rt.client).await {
+                Ok(code) => state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: format!("EbbTop pairing code: {code} (valid 5 minutes, single use)"),
+                    is_error: false,
+                }),
+                Err(err) => state.emit(UiEvent::ActionResult {
+                    session_id,
+                    message: format!("EbbTop: {err}"),
+                    is_error: true,
+                }),
+            }
+        }
+        UiCommand::EbbtopInstallAgent {
+            session_id,
+            upgrade,
+        } => {
+            let Some(rt) = get_runtime(&state, session_id).await else {
+                return;
+            };
+            let opts = if upgrade {
+                ebbtop_install::upgrade_options()
+            } else {
+                match ebbtop_install::validate_bind_addr(&rt.ebbtop_host) {
+                    Ok(addr) => ebbtop_install::install_options(&addr),
+                    Err(err) => {
+                        state.emit(UiEvent::ActionResult {
+                            session_id,
+                            message: format!("EbbTop install: invalid bind address: {err}"),
+                            is_error: true,
+                        });
+                        return;
+                    }
+                }
+            };
+            let st = Arc::clone(&state);
+            let result = ebbtop_install::run_streaming(&rt.client, opts, move |line| {
+                st.emit(UiEvent::EbbtopInstallLine {
+                    session_id,
+                    line,
+                    finished: false,
+                    is_error: false,
+                });
+            })
+            .await;
+            let (finished, is_error, message) = match result {
+                Ok(0) => (
+                    true,
+                    false,
+                    "EbbTop agent install/upgrade finished".to_owned(),
+                ),
+                Ok(code) => (
+                    true,
+                    true,
+                    format!("EbbTop installer exited with status {code}"),
+                ),
+                Err(err) => (true, true, format!("EbbTop installer failed: {err}")),
+            };
+            state.emit(UiEvent::EbbtopInstallLine {
+                session_id,
+                line: message.clone(),
+                finished,
+                is_error,
+            });
+            state.emit(UiEvent::ActionResult {
+                session_id,
+                message,
+                is_error,
+            });
+        }
         #[cfg(not(feature = "store"))]
         UiCommand::CheckAppUpdate { manual } => {
             let result = crate::updater::check_for_update().await;
@@ -1945,6 +2141,38 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
             state.emit(UiEvent::AppUpdateInstalled { version, result });
         }
     }
+}
+
+async fn start_ebbtop_session(
+    state: &Arc<BackendState>,
+    rt: &Arc<SessionRuntime>,
+    session_id: u64,
+) {
+    if let Some(old) = rt.ebbtop_handle.lock().await.take() {
+        old.task.abort();
+    }
+    let token = crate::secrets::load_password(&crate::secrets::ebbtop_account(&rt.profile_id));
+    let scope = *rt.ebbtop_scope.lock().await;
+    let cfg = match ebbtop::build_client_config(rt.ebbtop_url.clone(), token, scope) {
+        Ok(c) => c,
+        Err(err) => {
+            state.emit(UiEvent::ActionResult {
+                session_id,
+                message: format!("EbbTop: {err}"),
+                is_error: true,
+            });
+            return;
+        }
+    };
+    let st = Arc::clone(state);
+    let handle = ebbtop::spawn_ebbtop_session(cfg.clone(), move |ev| {
+        st.emit(UiEvent::EbbtopEvent { session_id, ev });
+    });
+    *rt.ebbtop_handle.lock().await = Some(handle);
+    state.emit(UiEvent::EbbtopConfigReady {
+        session_id,
+        config: cfg,
+    });
 }
 
 async fn get_runtime(state: &BackendState, session_id: u64) -> Option<Arc<SessionRuntime>> {
@@ -2267,6 +2495,11 @@ async fn connect_session(
         terminal_txs: Mutex::new(HashMap::new()),
         plugin_pty_tx: Mutex::new(None),
         event_tasks: Mutex::new(Vec::new()),
+        profile_id: profile.id.clone(),
+        ebbtop_url: profile.ebbtop_url(),
+        ebbtop_host: profile.ebbtop_host(),
+        ebbtop_scope: Mutex::new(profile.ebbtop_scope),
+        ebbtop_handle: Mutex::new(None),
     });
 
     let st_su = Arc::clone(&state);
@@ -2335,6 +2568,10 @@ async fn connect_session(
         server_info: client.server_info().clone(),
         superuser: su_state,
     });
+
+    if profile.ebbtop_enabled {
+        start_ebbtop_session(&state, &runtime, session_id).await;
+    }
 
     // Kick off initial overview snapshot, systemd load, updates peek, and plugin discovery concurrently.
     let st_plug = Arc::clone(&state);

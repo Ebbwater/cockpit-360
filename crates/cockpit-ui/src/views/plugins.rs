@@ -347,9 +347,70 @@ pub fn render_plugins(
 
             // Render native experience for supported plugins!
             match plugin.id.as_str() {
-                "processes" => render_processes_plugin(ui, palette, session, wide, cmds),
+                "processes" => {
+                    if session.ebbtop.state.procs.is_some() {
+                        let actions = crate::views::ebbtop_processes::render_ebbtop_processes(
+                            ui,
+                            palette,
+                            &mut session.ebbtop_processes_ui,
+                            &session.ebbtop.state,
+                        );
+                        for action in actions {
+                            match action {
+                                crate::views::ebbtop_processes::EbbtopProcessAction::Kill {
+                                    pid,
+                                    start_ms,
+                                    signal,
+                                } => {
+                                    session.pending_confirm = Some(ConfirmAction::EbbtopKill {
+                                        session_id: session.id,
+                                        pid,
+                                        start_ms,
+                                        sig: signal.as_str().to_owned(),
+                                    });
+                                }
+                                crate::views::ebbtop_processes::EbbtopProcessAction::OpenUnit(
+                                    unit,
+                                ) => {
+                                    let unit_path = session
+                                        .units
+                                        .iter()
+                                        .find(|u| u.name == unit)
+                                        .map(|u| u.unit_path.clone())
+                                        .unwrap_or_default();
+                                    session.selected_unit = Some(unit.clone());
+                                    nav.jump_tab = Some(ViewTab::Systemd);
+                                    cmds.push(UiCommand::SelectSystemdUnit {
+                                        session_id: session.id,
+                                        unit_name: unit,
+                                        unit_path,
+                                    });
+                                }
+                                crate::views::ebbtop_processes::EbbtopProcessAction::JumpLogs(
+                                    pid,
+                                ) => {
+                                    session.journal_search = pid.to_string();
+                                    nav.jump_tab = Some(ViewTab::Logs);
+                                }
+                            }
+                        }
+                        // Mirror UI selection into the panel model so the
+                        // shared detail-pid atomic follows the selected row.
+                        if let Some(cfg) = session.ebbtop_config.clone() {
+                            let want = session.ebbtop_processes_ui.selected_pid;
+                            if want != session.ebbtop.selected_pid {
+                                session.ebbtop.select(want, &cfg);
+                            }
+                        }
+                    } else {
+                        render_processes_plugin(ui, palette, session, wide, cmds)
+                    }
+                }
                 "cockpit-tailscale" | "cockpit-tailscaled" => {
                     render_tailscale_plugin(ui, palette, session, wide, cmds);
+                }
+                "zfs" => {
+                    crate::views::zfs::render_zfs_plugin(ui, palette, &session.zfs_plugin);
                 }
                 "explorer" => render_explorer_plugin(ui, palette, session, &mut nav, cmds),
                 _ if plugin.kind == PluginKind::PtyCommand => {
@@ -395,6 +456,11 @@ fn select_plugin(
         "cockpit-tailscale" | "cockpit-tailscaled" => {
             session.tailscale_plugin.loading = true;
             cmds.push(UiCommand::RefreshTailscalePlugin {
+                session_id: session.id,
+            });
+        }
+        "zfs" => {
+            cmds.push(UiCommand::RefreshZfs {
                 session_id: session.id,
             });
         }
