@@ -67,6 +67,10 @@ pub struct CockpitApp {
     draft_ws_pass: String,
     draft_accept_invalid_certs: bool,
     draft_remember_password: bool,
+    draft_ebbtop_enabled: bool,
+    draft_ebbtop_url: String,
+    draft_ebbtop_token: String,
+    draft_ebbtop_read_only: bool,
     draft_save_profile: bool,
     focus_ws_password: bool,
 
@@ -194,6 +198,10 @@ impl CockpitApp {
             draft_ws_pass: String::new(),
             draft_accept_invalid_certs: false,
             draft_remember_password: true,
+            draft_ebbtop_enabled: false,
+            draft_ebbtop_url: String::new(),
+            draft_ebbtop_token: String::new(),
+            draft_ebbtop_read_only: false,
             draft_save_profile: true,
             focus_ws_password: false,
             persist_sessions: allow_session_persistence,
@@ -407,11 +415,15 @@ impl CockpitApp {
         self.draft_ws_pass.clear();
         self.draft_accept_invalid_certs = profile.accept_invalid_certs;
         self.draft_remember_password = profile.remember_password;
+        self.draft_ebbtop_enabled = profile.ebbtop_enabled;
+        self.draft_ebbtop_url = profile.ebbtop_url.clone();
+        self.draft_ebbtop_token.clear();
+        self.draft_ebbtop_read_only = profile.ebbtop_scope == ebbtop_core::client::Scope::ReadOnly;
         self.draft_save_profile = true;
     }
 
     fn build_draft_profile(&self) -> ConnectionProfile {
-        match self.draft_transport {
+        let mut p = match self.draft_transport {
             TransportKind::Ssh => {
                 let target = self.draft_ssh_target.trim().to_owned();
                 let name = if self.draft_name.trim().is_empty() {
@@ -453,7 +465,15 @@ impl CockpitApp {
                 };
                 ConnectionProfile::new_local(name)
             }
-        }
+        };
+        p.ebbtop_enabled = self.draft_ebbtop_enabled;
+        p.ebbtop_url = self.draft_ebbtop_url.trim().to_owned();
+        p.ebbtop_scope = if self.draft_ebbtop_read_only {
+            ebbtop_core::client::Scope::ReadOnly
+        } else {
+            ebbtop_core::client::Scope::Full
+        };
+        p
     }
 
     fn draft_password_for(&self, transport: TransportKind) -> Option<String> {
@@ -1159,6 +1179,42 @@ impl CockpitApp {
                         s.tailscale_plugin = state;
                     }
                 }
+                UiEvent::ZfsUpdated { session_id, state } => {
+                    if let Some(s) = self.find_session_mut(session_id) {
+                        s.zfs_plugin = state;
+                    }
+                }
+                UiEvent::EbbtopEvent { session_id, ev } => {
+                    if let Some(s) = self.find_session_mut(session_id) {
+                        s.ebbtop.apply(ev);
+                        // apply() may clear a vanished selection; re-sync the
+                        // shared detail-pid atomic with the surviving selection.
+                        if let Some(cfg) = &s.ebbtop_config {
+                            let pid = s.ebbtop.selected_pid;
+                            s.ebbtop.select(pid, cfg);
+                        }
+                    }
+                }
+                UiEvent::EbbtopConfigReady { session_id, config } => {
+                    if let Some(s) = self.find_session_mut(session_id) {
+                        s.ebbtop_config = Some(config);
+                    }
+                }
+                UiEvent::EbbtopInstallLine {
+                    session_id,
+                    line,
+                    finished,
+                    is_error: _,
+                } => {
+                    if let Some(s) = self.find_session_mut(session_id) {
+                        s.ebbtop_install_running = !finished;
+                        s.ebbtop_install_lines.push(line);
+                        if s.ebbtop_install_lines.len() > 500 {
+                            let excess = s.ebbtop_install_lines.len() - 500;
+                            s.ebbtop_install_lines.drain(..excess);
+                        }
+                    }
+                }
                 #[cfg(not(feature = "store"))]
                 UiEvent::AppUpdateChecked { manual, result } => {
                     self.app_update_status = match result {
@@ -1705,6 +1761,43 @@ impl CockpitApp {
                                 }
                                 ui.add_space(2.0);
                                 ui.checkbox(&mut self.draft_save_profile, "Save to profiles");
+                                ui.add_space(6.0);
+                                ui.checkbox(
+                                    &mut self.draft_ebbtop_enabled,
+                                    "EbbTop agent monitoring (native processes/metrics)",
+                                );
+                                if self.draft_ebbtop_enabled {
+                                    ui.horizontal(|ui| {
+                                        ui.label("EbbTop URL:");
+                                        ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.draft_ebbtop_url,
+                                            )
+                                            .desired_width(field_w)
+                                            .hint_text("ws://host:45976/ws (blank = derive)"),
+                                        )
+                                        .accessible_name("EbbTop agent URL");
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("EbbTop token:");
+                                        ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.draft_ebbtop_token,
+                                            )
+                                            .password(true)
+                                            .desired_width(field_w)
+                                            .hint_text("from ~/services/ebbtop-agent/ebbtop.token"),
+                                        )
+                                        .accessible_name("EbbTop agent token");
+                                    });
+                                    ui.checkbox(
+                                        &mut self.draft_ebbtop_read_only,
+                                        "Read-only (paired) token: no process detail or kill",
+                                    );
+                                    ui.small(
+                                        "Plain ws:// only — the token travels unencrypted; use on a private network or VPN.",
+                                    );
+                                }
                                 ui.add_space(8.0);
 
                                 let can_connect = match self.draft_transport {
@@ -1960,6 +2053,10 @@ impl CockpitApp {
                     secrets::delete_password(&profile.id);
                 }
             }
+            if !self.draft_ebbtop_token.is_empty() {
+                let token = std::mem::take(&mut self.draft_ebbtop_token);
+                secrets::store_password(&secrets::ebbtop_account(&profile.id), &token);
+            }
             upsert_profile(&mut self.profiles, old_id.as_deref(), profile);
             if self.persist_sessions {
                 save_profiles(&self.profiles);
@@ -1969,6 +2066,10 @@ impl CockpitApp {
         }
 
         if let Some((profile, password, should_save)) = trigger_connect {
+            if !self.draft_ebbtop_token.is_empty() {
+                let token = std::mem::take(&mut self.draft_ebbtop_token);
+                secrets::store_password(&secrets::ebbtop_account(&profile.id), &token);
+            }
             let old_id = self.editing_profile_id.take();
             if should_save {
                 upsert_profile(&mut self.profiles, old_id.as_deref(), profile.clone());
@@ -2205,6 +2306,20 @@ impl CockpitApp {
                     _ => "Send SIGTERM",
                 },
             ),
+            ConfirmAction::EbbtopKill {
+                pid,
+                start_ms: _,
+                sig,
+                ..
+            } => (
+                "Confirm Signal Process (EbbTop)",
+                format!("Send SIG{sig} to process {pid} on {host_label}?"),
+                if sig == "INT" {
+                    "Send SIGINT"
+                } else {
+                    "Send SIGTERM"
+                },
+            ),
             ConfirmAction::DeleteUser { username } => {
                 ("Confirm Delete User", username.clone(), "Delete Account")
             }
@@ -2320,6 +2435,19 @@ impl CockpitApp {
                     let _ = self.cmd_tx.send(UiCommand::SignalProcess {
                         session_id: id,
                         pid,
+                        signal: sig,
+                    });
+                }
+                ConfirmAction::EbbtopKill {
+                    session_id,
+                    pid,
+                    start_ms,
+                    sig,
+                } => {
+                    let _ = self.cmd_tx.send(UiCommand::EbbtopKill {
+                        session_id,
+                        pid,
+                        start_ms,
                         signal: sig,
                     });
                 }
@@ -2574,6 +2702,9 @@ impl CockpitApp {
                 let _ = self
                     .cmd_tx
                     .send(UiCommand::RefreshTailscalePlugin { session_id });
+            }
+            "zfs" => {
+                let _ = self.cmd_tx.send(UiCommand::RefreshZfs { session_id });
             }
             _ => {
                 if let Some(s) = self.sessions.iter().find(|s| s.id == session_id)
@@ -3027,11 +3158,114 @@ impl CockpitApp {
                     ViewTab::Overview => {
                         let nav =
                             views::render_overview(ui, &self.palette, session, &mut pending_cmds);
+                        if session.profile.ebbtop_enabled {
+                            let actions = views::ebbtop_overview::render_agent_card(
+                                ui,
+                                &self.palette,
+                                &session.ebbtop.state,
+                                &session.ebbtop_prev_boot_nonce.clone(),
+                            );
+                            for action in actions {
+                                match action {
+                                    views::ebbtop_overview::AgentCardAction::CopyCommand(cmd) => {
+                                        ui.ctx().copy_text(cmd);
+                                    }
+                                }
+                            }
+                            if let Some(m) = &session.ebbtop.state.metrics
+                                && let Some(nonce) = &m.boot_nonce
+                            {
+                                session.ebbtop_prev_boot_nonce = nonce.clone();
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .small_button("Test EbbTop agent")
+                                    .on_hover_text("One-shot probe of the agent WebSocket")
+                                    .clicked()
+                                {
+                                    pending_cmds.push(UiCommand::EbbtopProbe {
+                                        session_id: session.id,
+                                        base: session.profile.ebbtop_url(),
+                                    });
+                                }
+                                if ui
+                                    .small_button("Mint pairing code on host")
+                                    .on_hover_text(
+                                        "Runs ebbtop-agent --pair on the host; code shown once, valid 5 minutes",
+                                    )
+                                    .clicked()
+                                {
+                                    pending_cmds.push(UiCommand::EbbtopMintPairCode {
+                                        session_id: session.id,
+                                    });
+                                }
+                                if ui.small_button("Reconnect EbbTop").clicked() {
+                                    pending_cmds.push(UiCommand::ConnectEbbtop {
+                                        session_id: session.id,
+                                    });
+                                }
+                                if ui
+                                    .small_button("Install agent on host")
+                                    .on_hover_text(
+                                        "Runs the EbbTop installer on the host over the Cockpit connection (asks nothing else; see installer output below)",
+                                    )
+                                    .clicked()
+                                {
+                                    session.ebbtop_install_lines.clear();
+                                    session.ebbtop_install_running = true;
+                                    pending_cmds.push(UiCommand::EbbtopInstallAgent {
+                                        session_id: session.id,
+                                        upgrade: false,
+                                    });
+                                }
+                                if ui.small_button("Upgrade agent").clicked() {
+                                    session.ebbtop_install_lines.clear();
+                                    session.ebbtop_install_running = true;
+                                    pending_cmds.push(UiCommand::EbbtopInstallAgent {
+                                        session_id: session.id,
+                                        upgrade: true,
+                                    });
+                                }
+                            });
+                            if !session.ebbtop_install_lines.is_empty() {
+                                egui::CollapsingHeader::new(
+                                    if session.ebbtop_install_running {
+                                        "EbbTop installer output (running…)"
+                                    } else {
+                                        "EbbTop installer output"
+                                    },
+                                )
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("ebbtop_install_output")
+                                        .max_height(160.0)
+                                        .show(ui, |ui| {
+                                            for line in &session.ebbtop_install_lines {
+                                                ui.monospace(line);
+                                            }
+                                        });
+                                });
+                            }
+                        }
                         if nav.jump_tab.is_some() {
                             switch_to_tab = nav.jump_tab;
                         }
                     }
                     ViewTab::Metrics => {
+                        if session.profile.ebbtop_enabled {
+                            views::ebbtop_metrics::render_ebbtop_status(
+                                ui,
+                                &self.palette,
+                                &session.ebbtop.state,
+                            );
+                            views::ebbtop_metrics::render_ebbtop_metrics(
+                                ui,
+                                &self.palette,
+                                &session.ebbtop.state,
+                            );
+                            ui.add_space(8.0);
+                        }
                         views::render_metrics(ui, &self.palette, session, &mut pending_cmds);
                     }
                     ViewTab::Systemd => {
@@ -3046,11 +3280,27 @@ impl CockpitApp {
                         switch_to_unit = nav.jump_unit;
                     }
                     ViewTab::Storage => {
+                        if session.profile.ebbtop_enabled {
+                            views::ebbtop_metrics::render_ebbtop_disks(
+                                ui,
+                                &self.palette,
+                                &session.ebbtop.state,
+                            );
+                            ui.add_space(8.0);
+                        }
                         let nav =
                             views::render_storage(ui, &self.palette, session, &mut pending_cmds);
                         open_dir_path = nav.open_dir;
                     }
                     ViewTab::Network => {
+                        if session.profile.ebbtop_enabled {
+                            views::ebbtop_metrics::render_ebbtop_network(
+                                ui,
+                                &self.palette,
+                                &session.ebbtop.state,
+                            );
+                            ui.add_space(8.0);
+                        }
                         views::render_network(ui, &self.palette, session, &mut pending_cmds);
                     }
                     ViewTab::Accounts => {
