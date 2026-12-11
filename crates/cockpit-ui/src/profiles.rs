@@ -15,6 +15,72 @@ fn default_overview_tab() -> ViewTab {
     ViewTab::Overview
 }
 
+fn default_ebbtop_scope() -> ebbtop_core::client::Scope {
+    ebbtop_core::client::Scope::Full
+}
+
+const EBBTOP_FALLBACK_HOST: &str = "127.0.0.1";
+
+fn is_valid_ebbtop_host(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':'))
+}
+
+fn ebbtop_host_from_hostport(hostport: &str) -> Option<String> {
+    let hostport = hostport.trim();
+    if hostport.is_empty() {
+        return None;
+    }
+    if let Some(rest) = hostport.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let after = &rest[end + 1..];
+        if !after.is_empty() && !after.starts_with(':') {
+            return None;
+        }
+        let host = rest[..end].trim();
+        return is_valid_ebbtop_host(host).then(|| host.to_owned());
+    }
+    let host = hostport.split(':').next().unwrap_or("").trim();
+    is_valid_ebbtop_host(host).then(|| host.to_owned())
+}
+
+fn ebbtop_host_from_ssh_target(target: &str) -> Option<String> {
+    let target = target.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let after_user = match target.rfind('@') {
+        Some(i) => &target[i + 1..],
+        None => target,
+    };
+    let end = after_user
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(after_user.len());
+    ebbtop_host_from_hostport(&after_user[..end])
+}
+
+fn ebbtop_host_from_url(url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let after_scheme = match url.find("://") {
+        Some(i) => &url[i + 3..],
+        None => url,
+    };
+    let authority_end = after_scheme
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    let hostport = match authority.rfind('@') {
+        Some(i) => &authority[i + 1..],
+        None => authority,
+    };
+    ebbtop_host_from_hostport(hostport)
+}
+
 /// Supported Cockpit connection backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransportKind {
@@ -49,6 +115,12 @@ pub struct ConnectionProfile {
     pub remember_password: bool,
     #[serde(default)]
     pub use_native_ssh: bool,
+    #[serde(default)]
+    pub ebbtop_enabled: bool,
+    #[serde(default)]
+    pub ebbtop_url: String,
+    #[serde(default = "default_ebbtop_scope")]
+    pub ebbtop_scope: ebbtop_core::client::Scope,
 }
 
 impl ConnectionProfile {
@@ -67,6 +139,9 @@ impl ConnectionProfile {
             accept_invalid_certs: false,
             remember_password: true,
             use_native_ssh: false,
+            ebbtop_enabled: false,
+            ebbtop_url: String::new(),
+            ebbtop_scope: ebbtop_core::client::Scope::Full,
         }
     }
 
@@ -90,6 +165,9 @@ impl ConnectionProfile {
             accept_invalid_certs,
             remember_password: true,
             use_native_ssh: false,
+            ebbtop_enabled: false,
+            ebbtop_url: String::new(),
+            ebbtop_scope: ebbtop_core::client::Scope::Full,
         }
     }
 
@@ -106,6 +184,9 @@ impl ConnectionProfile {
             accept_invalid_certs: false,
             remember_password: true,
             use_native_ssh: false,
+            ebbtop_enabled: false,
+            ebbtop_url: String::new(),
+            ebbtop_scope: ebbtop_core::client::Scope::Full,
         }
     }
 
@@ -117,6 +198,40 @@ impl ConnectionProfile {
             },
             TransportKind::WebSocket => self.ws_url.clone(),
             TransportKind::Local => "local://cockpit-bridge".to_owned(),
+        }
+    }
+
+    /// Returns just the host for the EbbTop agent (used for discovery/install):
+    /// parsed from the explicit `ebbtop_url` when set, otherwise derived from
+    /// the transport. Falls back to `127.0.0.1` when no valid host is derivable.
+    pub fn ebbtop_host(&self) -> String {
+        let explicit = self.ebbtop_url.trim();
+        if !explicit.is_empty() {
+            return ebbtop_host_from_url(explicit)
+                .unwrap_or_else(|| EBBTOP_FALLBACK_HOST.to_owned());
+        }
+        match self.transport {
+            TransportKind::Local => EBBTOP_FALLBACK_HOST.to_owned(),
+            TransportKind::Ssh => ebbtop_host_from_ssh_target(&self.ssh_target)
+                .unwrap_or_else(|| EBBTOP_FALLBACK_HOST.to_owned()),
+            TransportKind::WebSocket => ebbtop_host_from_url(&self.ws_url)
+                .unwrap_or_else(|| EBBTOP_FALLBACK_HOST.to_owned()),
+        }
+    }
+
+    /// Returns the EbbTop agent WebSocket URL for this profile: the explicit
+    /// `ebbtop_url` (trimmed) when set, otherwise derived from the transport.
+    pub fn ebbtop_url(&self) -> String {
+        let explicit = self.ebbtop_url.trim();
+        if !explicit.is_empty() {
+            return explicit.to_owned();
+        }
+        let host = self.ebbtop_host();
+        let port = ebbtop_core::client::AGENT_PORT;
+        if host.contains(':') {
+            format!("ws://[{host}]:{port}/ws")
+        } else {
+            format!("ws://{host}:{port}/ws")
         }
     }
 }
@@ -652,5 +767,83 @@ mod tests {
         assert_eq!(clamped.text_scale, 1.40);
         assert_eq!(clamped.ui_scale, 0.75);
         assert_eq!(clamped.terminal_font_size, 22.0);
+    }
+
+    #[test]
+    fn ebbtop_fields_default_on_legacy_json_and_constructors() {
+        let legacy_json = r#"{
+            "id": "ssh:alice@box.tailnet",
+            "name": "box",
+            "transport": "Ssh",
+            "ssh_target": "alice@box.tailnet",
+            "ssh_port": null,
+            "ssh_identity_file": "",
+            "ws_url": "wss://localhost:9090",
+            "ws_username": "",
+            "accept_invalid_certs": false
+        }"#;
+        let legacy: ConnectionProfile = serde_json::from_str(legacy_json).unwrap();
+        assert!(!legacy.ebbtop_enabled);
+        assert_eq!(legacy.ebbtop_url, "");
+        assert_eq!(legacy.ebbtop_scope, ebbtop_core::client::Scope::Full);
+
+        for profile in [
+            ConnectionProfile::new_ssh("box", "alice@box.tailnet", None),
+            ConnectionProfile::new_ws("ws", "wss://host.example:9090", "alice", false),
+            ConnectionProfile::new_local("local"),
+        ] {
+            assert!(!profile.ebbtop_enabled);
+            assert_eq!(profile.ebbtop_url, "");
+            assert_eq!(profile.ebbtop_scope, ebbtop_core::client::Scope::Full);
+        }
+
+        let mut configured = ConnectionProfile::new_ssh("box", "alice@box.tailnet", None);
+        configured.ebbtop_enabled = true;
+        configured.ebbtop_scope = ebbtop_core::client::Scope::ReadOnly;
+        let json = serde_json::to_string(&configured).unwrap();
+        let parsed: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, configured);
+    }
+
+    #[test]
+    fn derives_ebbtop_url_from_ssh_target() {
+        let tailnet = ConnectionProfile::new_ssh("box", "alice@box.tailnet", None);
+        assert_eq!(tailnet.ebbtop_host(), "box.tailnet");
+        assert_eq!(tailnet.ebbtop_url(), "ws://box.tailnet:45976/ws");
+
+        let with_port = ConnectionProfile::new_ssh("box", "bob@192.168.1.5:2222", None);
+        assert_eq!(with_port.ebbtop_host(), "192.168.1.5");
+        assert_eq!(with_port.ebbtop_url(), "ws://192.168.1.5:45976/ws");
+
+        let invalid = ConnectionProfile::new_ssh("bad", "alice@bad host", None);
+        assert_eq!(invalid.ebbtop_host(), "127.0.0.1");
+        assert_eq!(invalid.ebbtop_url(), "ws://127.0.0.1:45976/ws");
+    }
+
+    #[test]
+    fn derives_ebbtop_url_from_ws_url() {
+        let profile = ConnectionProfile::new_ws(
+            "ws",
+            "wss://alice@host.example:9090/cockpit",
+            "alice",
+            false,
+        );
+        assert_eq!(profile.ebbtop_host(), "host.example");
+        assert_eq!(profile.ebbtop_url(), "ws://host.example:45976/ws");
+    }
+
+    #[test]
+    fn derives_ebbtop_url_for_local() {
+        let profile = ConnectionProfile::new_local("local");
+        assert_eq!(profile.ebbtop_host(), "127.0.0.1");
+        assert_eq!(profile.ebbtop_url(), "ws://127.0.0.1:45976/ws");
+    }
+
+    #[test]
+    fn explicit_ebbtop_url_wins() {
+        let mut profile = ConnectionProfile::new_ssh("box", "alice@box.tailnet", None);
+        profile.ebbtop_url = "  ws://custom.example:1234/ws  ".to_owned();
+        assert_eq!(profile.ebbtop_url(), "ws://custom.example:1234/ws");
+        assert_eq!(profile.ebbtop_host(), "custom.example");
     }
 }
