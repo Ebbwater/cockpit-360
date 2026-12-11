@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- EbbTop integration: optional per-host EbbTop agent monitoring via pinned `ebbtop-core` (git rev in `docs/ebbtop-dependency.md`). When enabled on a profile, native panels appear on Overview (agent card, probe/pair/install actions), Metrics (CPU/mem/swap/GPU history with gap bands), Storage (per-disk IO), and Network (per-interface rates), and the Processes plugin renders the native EbbTop process table with workload roll-up, pinning, per-process detail, and confirmed TERM/INT kills. The agent token is stored separately in the OS credential store; pairing codes can be minted on the host and agents installed/upgraded over the Cockpit connection. Hosts without an agent keep the existing metrics1/ps fallbacks. EbbTop URLs are plain `ws://` only (token-safety guidance in the connection form).
+- Plugins: ZFS pools/datasets now have a native read-only view (`zpool list -j` / `zfs list -j`); removed the hardcoded `btop` PTY fallback in plugin discovery (terminal.js spawn detection remains).
+
 ## [0.2.2] - 2026-12-08
 
 - Release integrity: sign the release `SHA256SUMS` manifest with Ed25519 (`SHA256SUMS.sig`) and pin the public key in the updater. The updater and the macOS installer verify the signature against the pinned key before use.
