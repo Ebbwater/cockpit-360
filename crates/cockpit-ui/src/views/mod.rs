@@ -10,6 +10,7 @@ pub mod systemd;
 pub mod terminal;
 pub mod updates;
 pub mod zfs;
+pub mod ebbtop_overview;
 
 pub use accounts::render_accounts;
 pub use files::render_files;

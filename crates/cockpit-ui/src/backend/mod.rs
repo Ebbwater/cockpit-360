@@ -34,6 +34,7 @@ use crate::webview::{PluginProxyHandle, start_plugin_proxy};
 mod collectors;
 mod plugin_data;
 pub mod plugins_zfs;
+pub mod ebbtop_pairing;
 
 use collectors::{
     collect_accounts, collect_hardware_info, collect_overview_snapshot, collect_storage_and_net,
