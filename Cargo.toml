@@ -19,6 +19,7 @@ base64 = "0.22"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 dirs = "7"
+ebbtop-core = { git = "https://github.com/Ebbwater/ebbtop", rev = "0bfde2ac8039684f23947ba76bebb0a12a47052c" }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence", "clipboard", "accesskit"] }
 egui = "0.37"
 egui_extras = "0.37"
