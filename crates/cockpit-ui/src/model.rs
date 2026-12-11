@@ -4,8 +4,11 @@ use clap::ValueEnum;
 use cockpit_proto::{AuthorizeChallenge, ServerInfo, SuperuserPrompt, SuperuserState};
 use serde::{Deserialize, Serialize};
 
+use crate::backend::plugins_zfs::ZfsState;
+use crate::ebbtop_model::EbbtopPanelState;
 use crate::profiles::ConnectionProfile;
 use crate::terminal::TerminalEmulator;
+use crate::views::ebbtop_processes::EbbtopProcessesUiState;
 use crate::widgets::NavIcon;
 
 /// Primary navigation tabs inside an active Cockpit session.
@@ -595,6 +598,12 @@ pub enum ConfirmAction {
         cmd: String,
         sig: String,
     },
+    EbbtopKill {
+        session_id: u64,
+        pid: u32,
+        start_ms: u64,
+        sig: String,
+    },
     DeleteUser {
         username: String,
     },
@@ -1077,6 +1086,37 @@ pub enum UiCommand {
     RefreshTailscalePlugin {
         session_id: u64,
     },
+    RefreshZfs {
+        session_id: u64,
+    },
+    ConnectEbbtop {
+        session_id: u64,
+    },
+    DisconnectEbbtop {
+        session_id: u64,
+    },
+    EbbtopKill {
+        session_id: u64,
+        pid: u32,
+        start_ms: u64,
+        signal: String,
+    },
+    EbbtopProbe {
+        session_id: u64,
+        base: String,
+    },
+    EbbtopPair {
+        session_id: u64,
+        base: String,
+        code: String,
+    },
+    EbbtopMintPairCode {
+        session_id: u64,
+    },
+    EbbtopInstallAgent {
+        session_id: u64,
+        upgrade: bool,
+    },
     TailscaleServiceAction {
         session_id: u64,
         action: UnitAction,
@@ -1280,6 +1320,24 @@ pub enum UiEvent {
         session_id: u64,
         state: TailscalePluginState,
     },
+    ZfsUpdated {
+        session_id: u64,
+        state: ZfsState,
+    },
+    EbbtopEvent {
+        session_id: u64,
+        ev: ebbtop_core::client::Event,
+    },
+    EbbtopConfigReady {
+        session_id: u64,
+        config: ebbtop_core::client::ClientConfig,
+    },
+    EbbtopInstallLine {
+        session_id: u64,
+        line: String,
+        finished: bool,
+        is_error: bool,
+    },
     TailscaleDiscovered {
         hosts: Result<Vec<crate::profiles::TailscaleHost>, String>,
     },
@@ -1464,6 +1522,14 @@ pub struct HostSessionState {
     pub processes_error: Option<String>,
     pub selected_pid: Option<u32>,
     pub tailscale_plugin: TailscalePluginState,
+    pub zfs_plugin: ZfsState,
+    // EbbTop monitoring (optional per profile; agent may be absent)
+    pub ebbtop: EbbtopPanelState,
+    pub ebbtop_processes_ui: EbbtopProcessesUiState,
+    pub ebbtop_config: Option<ebbtop_core::client::ClientConfig>,
+    pub ebbtop_prev_boot_nonce: String,
+    pub ebbtop_install_lines: Vec<String>,
+    pub ebbtop_install_running: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1634,6 +1700,13 @@ impl HostSessionState {
             processes_error: None,
             selected_pid: None,
             tailscale_plugin: TailscalePluginState::default(),
+            zfs_plugin: ZfsState::default(),
+            ebbtop: EbbtopPanelState::default(),
+            ebbtop_processes_ui: EbbtopProcessesUiState::default(),
+            ebbtop_config: None,
+            ebbtop_prev_boot_nonce: String::new(),
+            ebbtop_install_lines: Vec::new(),
+            ebbtop_install_running: false,
         }
     }
 
