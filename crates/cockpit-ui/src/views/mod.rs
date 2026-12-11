@@ -11,6 +11,8 @@ pub mod terminal;
 pub mod updates;
 pub mod zfs;
 pub mod ebbtop_overview;
+pub mod ebbtop_processes;
+pub mod ebbtop_metrics;
 
 pub use accounts::render_accounts;
 pub use files::render_files;
