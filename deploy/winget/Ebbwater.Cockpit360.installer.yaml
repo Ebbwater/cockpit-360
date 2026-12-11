@@ -10,6 +10,6 @@ UpgradeBehavior: install
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.3/Cockpit-360-Windows-x86_64.zip
-    InstallerSha256: REPLACE_WITH_RELEASE_SHA256
+    InstallerSha256: 253c3b0594974e4cd3abce47f8c1cf173814a55537bd56907c65ba5743737155
 ManifestType: installer
 ManifestVersion: 1.9.0
