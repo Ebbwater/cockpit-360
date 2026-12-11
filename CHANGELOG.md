@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-11
+
+- Packaging: include the automatic Microsoft Store publisher in the tagged release, so this release can publish to the Store from its own tag. The first Store submission is manual in Partner Center; automation covers later releases.
+- Logs: allow selection and copy-paste of journal entries in the Live Journal Logs list.
+
 ## [0.2.2] - 2026-12-08
 
 - Release integrity: sign the release `SHA256SUMS` manifest with Ed25519 (`SHA256SUMS.sig`) and pin the public key in the updater. The updater and the macOS installer verify the signature against the pinned key before use.
