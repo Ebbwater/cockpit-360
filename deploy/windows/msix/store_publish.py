@@ -372,8 +372,19 @@ def _run_cli(
     an exit code alone cannot distinguish a bad credential from a bad flag.
     """
     try:
+        # The CLI writes UTF-8, but text=True alone decodes with the locale
+        # encoding (cp1252 on windows-latest), which raises on bytes such as
+        # 0x9d inside a multi-byte sequence. Decode as UTF-8 and replace any
+        # stray bytes: the status lines this parses are ASCII, and a mangled
+        # decorative character must never make the submission unreadable.
         result = subprocess.run(
-            cmd, check=False, capture_output=True, text=True, timeout=timeout
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired as e:
         detail = f" after {timeout}s" if timeout is not None else ""
