@@ -1662,8 +1662,8 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ebbtop-core"
-version = "0.5.0"
-source = "git+https://github.com/Ebbwater/ebbtop?rev=0bfde2ac8039684f23947ba76bebb0a12a47052c#0bfde2ac8039684f23947ba76bebb0a12a47052c"
+version = "0.5.2"
+source = "git+https://github.com/Ebbwater/ebbtop?rev=d9c9474ab3ef27036c29e63112fe2b2fd7d9c648#d9c9474ab3ef27036c29e63112fe2b2fd7d9c648"
 dependencies = [
  "anyhow",
  "flate2",
@@ -4053,7 +4053,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.45.0",
 ]
 
 [[package]]
@@ -4616,7 +4616,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

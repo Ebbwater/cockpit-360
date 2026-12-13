@@ -12,7 +12,7 @@ Declared once in the workspace root `Cargo.toml` under
 `[workspace.dependencies]`:
 
 ```toml
-ebbtop-core = { git = "https://github.com/Ebbwater/ebbtop", rev = "0bfde2ac8039684f23947ba76bebb0a12a47052c" }
+ebbtop-core = { git = "https://github.com/Ebbwater/ebbtop", rev = "d9c9474ab3ef27036c29e63112fe2b2fd7d9c648" }
 ```
 
 Consumed by `cockpit-ui` in `crates/cockpit-ui/Cargo.toml`:
@@ -21,9 +21,9 @@ Consumed by `cockpit-ui` in `crates/cockpit-ui/Cargo.toml`:
 ebbtop-core.workspace = true
 ```
 
-At this revision `ebbtop-core` is version 0.5.0. `Cargo.lock` records the
+At this revision `ebbtop-core` is version 0.5.2. `Cargo.lock` records the
 fully resolved source as
-`git+https://github.com/Ebbwater/ebbtop?rev=0bfde2ac8039684f23947ba76bebb0a12a47052c#0bfde2ac8039684f23947ba76bebb0a12a47052c`.
+`git+https://github.com/Ebbwater/ebbtop?rev=d9c9474ab3ef27036c29e63112fe2b2fd7d9c648#d9c9474ab3ef27036c29e63112fe2b2fd7d9c648`.
 
 ## Bumping the pin
 
@@ -85,7 +85,7 @@ fail safely; under feature unification, it would not.
 
 `Cargo.lock` gains exactly three packages from this pin:
 
-- `ebbtop-core 0.5.0` (MIT, git source above)
+- `ebbtop-core 0.5.2` (MIT, git source above)
 - `prost 0.14.6` (Apache-2.0)
 - `prost-derive 0.14.6` (Apache-2.0, proc-macro)
 

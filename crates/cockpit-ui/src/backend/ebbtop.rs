@@ -6,8 +6,9 @@
 //!
 //! The monitoring transport is plain `ws://` (the `ebbtop-core` build has
 //! no TLS backend, so `wss://` cannot connect anyway). The agent token
-//! travels as a `?token=` query parameter, so a `ws://` session must only
-//! be pointed at a trusted private network or VPN.
+//! travels in the `Authorization: Bearer` handshake header (the agent also
+//! accepts `?token=` as a one-release fallback), so a `ws://` session must
+//! only be pointed at a trusted private network or VPN.
 
 use std::time::Duration;
 
@@ -89,7 +90,7 @@ pub fn validate_ws_only_url(url: &str) -> Result<(), String> {
             return Err(format!(
                 "wss:// is not supported for the EbbTop monitoring socket: use plain ws:// \
                  instead (e.g. ws://host:45976/ws). Token-safety note: the token is sent as a \
-                 ?token= query parameter over plain ws:// with no TLS, so only use it on a \
+                 Authorization header over plain ws:// with no TLS, so only use it on a \
                  trusted private network or VPN; got {trimmed:?} -- replace wss:// with ws://"
             ));
         }
