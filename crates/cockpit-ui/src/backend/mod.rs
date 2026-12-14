@@ -33,6 +33,10 @@ use crate::webview::{PluginProxyHandle, start_plugin_proxy};
 
 mod collectors;
 pub mod ebbtop;
+// The EbbTop agent install/upgrade runner downloads and executes a remote
+// script, so it is compiled out of Microsoft Store builds (same rationale as
+// the updater: external download+execute fails Store certification).
+#[cfg(not(feature = "store"))]
 pub mod ebbtop_install;
 pub mod ebbtop_pairing;
 mod plugin_data;
@@ -122,6 +126,7 @@ pub(crate) struct SessionRuntime {
     event_tasks: Mutex<Vec<JoinHandle<()>>>,
     pub(crate) profile_id: String,
     pub(crate) ebbtop_url: String,
+    #[cfg(not(feature = "store"))]
     pub(crate) ebbtop_host: String,
     pub(crate) ebbtop_scope: Mutex<ebbtop_core::client::Scope>,
     ebbtop_handle: Mutex<Option<ebbtop::EbbtopSessionHandle>>,
@@ -2072,6 +2077,7 @@ async fn handle_command(state: Arc<BackendState>, cmd: UiCommand) {
                 }),
             }
         }
+        #[cfg(not(feature = "store"))]
         UiCommand::EbbtopInstallAgent {
             session_id,
             upgrade,
@@ -2497,6 +2503,7 @@ async fn connect_session(
         event_tasks: Mutex::new(Vec::new()),
         profile_id: profile.id.clone(),
         ebbtop_url: profile.ebbtop_url(),
+        #[cfg(not(feature = "store"))]
         ebbtop_host: profile.ebbtop_host(),
         ebbtop_scope: Mutex::new(profile.ebbtop_scope),
         ebbtop_handle: Mutex::new(None),

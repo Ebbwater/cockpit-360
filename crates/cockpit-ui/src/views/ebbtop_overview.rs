@@ -14,6 +14,11 @@ pub enum AgentCardAction {
 }
 
 /// One-liner that updates the EbbTop agent in place on the host.
+///
+/// Compiled out of Microsoft Store builds: the one-liner downloads and
+/// executes a remote script, which fails Store certification (see the
+/// `store` feature in `crates/cockpit-ui/Cargo.toml`).
+#[cfg(not(feature = "store"))]
 pub fn update_command() -> &'static str {
     "curl -fsSL https://github.com/Ebbwater/ebbtop/releases/latest/download/ebbtop-install.sh | bash -s -- --update"
 }
@@ -76,6 +81,9 @@ pub fn render_agent_card(
     state: &State,
     prev_boot_nonce: &str,
 ) -> Vec<AgentCardAction> {
+    // In Store builds the only action-producing control (the update-command
+    // copy button) is compiled out, so `actions` is never mutated there.
+    #[cfg_attr(feature = "store", allow(unused_mut))]
     let mut actions = Vec::new();
 
     let (pill_text, pill_tone) = match &state.conn {
@@ -181,20 +189,26 @@ pub fn render_agent_card(
 
                 if agent_older_than(metrics.agent_version.as_deref(), "0.4.1") {
                     ui.add_space(8.0);
+                    #[cfg(feature = "store")]
+                    let update_hint = "Agent older than 0.4.1: container labels unavailable. \
+                                       Update the agent on the host.";
+                    #[cfg(not(feature = "store"))]
+                    let update_hint = "Agent older than 0.4.1: container labels unavailable. \
+                                       Update on host:";
                     ui.add(
                         egui::Label::new(
-                            RichText::new(
-                                "Agent older than 0.4.1: container labels unavailable. \
-                                 Update on host:",
-                            )
-                            .size(palette.pt(12.5))
-                            .color(palette.warning),
+                            RichText::new(update_hint)
+                                .size(palette.pt(12.5))
+                                .color(palette.warning),
                         )
                         .wrap(),
                     );
-                    ui.add_space(4.0);
-                    if ui.small_button("Copy update command").clicked() {
-                        actions.push(AgentCardAction::CopyCommand(update_command().to_owned()));
+                    #[cfg(not(feature = "store"))]
+                    {
+                        ui.add_space(4.0);
+                        if ui.small_button("Copy update command").clicked() {
+                            actions.push(AgentCardAction::CopyCommand(update_command().to_owned()));
+                        }
                     }
                 }
 
@@ -274,6 +288,7 @@ mod tests {
         assert!(!agent_older_than(Some("0.4.1"), "dev"));
     }
 
+    #[cfg(not(feature = "store"))]
     #[test]
     fn update_command_is_the_installer_update_one_liner() {
         assert!(update_command().contains("--update"));

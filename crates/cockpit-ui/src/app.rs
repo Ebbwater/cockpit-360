@@ -1200,6 +1200,7 @@ impl CockpitApp {
                         s.ebbtop_config = Some(config);
                     }
                 }
+                #[cfg(not(feature = "store"))]
                 UiEvent::EbbtopInstallLine {
                     session_id,
                     line,
@@ -3204,6 +3205,7 @@ impl CockpitApp {
                                         session_id: session.id,
                                     });
                                 }
+                                #[cfg(not(feature = "store"))]
                                 if ui
                                     .small_button("Install agent on host")
                                     .on_hover_text(
@@ -3218,6 +3220,7 @@ impl CockpitApp {
                                         upgrade: false,
                                     });
                                 }
+                                #[cfg(not(feature = "store"))]
                                 if ui.small_button("Upgrade agent").clicked() {
                                     session.ebbtop_install_lines.clear();
                                     session.ebbtop_install_running = true;
@@ -3227,6 +3230,7 @@ impl CockpitApp {
                                     });
                                 }
                             });
+                            #[cfg(not(feature = "store"))]
                             if !session.ebbtop_install_lines.is_empty() {
                                 egui::CollapsingHeader::new(
                                     if session.ebbtop_install_running {

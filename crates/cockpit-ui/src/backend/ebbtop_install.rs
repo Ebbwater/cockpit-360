@@ -8,6 +8,11 @@
 //! [`display_command`] renders exactly that fixed command (plus the environ
 //! prefix) as a human one-liner for the confirmation dialog, so the user
 //! sees the `curl ... | bash` pipeline they are about to approve.
+//!
+//! This whole module is compiled out of Microsoft Store builds
+//! (`#[cfg(not(feature = "store"))]` on the `mod` declaration in
+//! `backend/mod.rs`): downloading and executing a remote script fails Store
+//! certification, like the built-in updater.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 

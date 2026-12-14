@@ -1113,6 +1113,7 @@ pub enum UiCommand {
     EbbtopMintPairCode {
         session_id: u64,
     },
+    #[cfg(not(feature = "store"))]
     EbbtopInstallAgent {
         session_id: u64,
         upgrade: bool,
@@ -1332,6 +1333,7 @@ pub enum UiEvent {
         session_id: u64,
         config: ebbtop_core::client::ClientConfig,
     },
+    #[cfg(not(feature = "store"))]
     EbbtopInstallLine {
         session_id: u64,
         line: String,
@@ -1528,7 +1530,9 @@ pub struct HostSessionState {
     pub ebbtop_processes_ui: EbbtopProcessesUiState,
     pub ebbtop_config: Option<ebbtop_core::client::ClientConfig>,
     pub ebbtop_prev_boot_nonce: String,
+    #[cfg(not(feature = "store"))]
     pub ebbtop_install_lines: Vec<String>,
+    #[cfg(not(feature = "store"))]
     pub ebbtop_install_running: bool,
 }
 
@@ -1705,7 +1709,9 @@ impl HostSessionState {
             ebbtop_processes_ui: EbbtopProcessesUiState::default(),
             ebbtop_config: None,
             ebbtop_prev_boot_nonce: String::new(),
+            #[cfg(not(feature = "store"))]
             ebbtop_install_lines: Vec::new(),
+            #[cfg(not(feature = "store"))]
             ebbtop_install_running: false,
         }
     }
