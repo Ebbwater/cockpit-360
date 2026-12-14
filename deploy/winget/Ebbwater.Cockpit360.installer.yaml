@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 PackageIdentifier: Ebbwater.Cockpit360
-PackageVersion: 0.2.2
+PackageVersion: 0.2.3
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -9,7 +9,7 @@ NestedInstallerFiles:
 UpgradeBehavior: install
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.2/Cockpit-360-Windows-x86_64.zip
-    InstallerSha256: ffab55d853e05ed4708981278c5452515af9764261faa0fcb8214d33c96393e8
+    InstallerUrl: https://github.com/Ebbwater/cockpit-360/releases/download/v0.2.3/Cockpit-360-Windows-x86_64.zip
+    InstallerSha256: 253c3b0594974e4cd3abce47f8c1cf173814a55537bd56907c65ba5743737155
 ManifestType: installer
 ManifestVersion: 1.9.0

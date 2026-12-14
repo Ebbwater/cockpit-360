@@ -829,6 +829,30 @@ class PublishTests(unittest.TestCase):
                 publish(self.artifact(), "v0.3.3", "9N5QNDF4S3WJ", "msstore", self.env())
         self.assertIn("timed out", str(caught.exception))
 
+    def test_cli_output_is_decoded_as_utf8_not_locale(self):
+        """UTF-8 CLI bytes must survive on a cp1252-locale Windows runner.
+
+        The v0.2.3 automatic publish died with a UnicodeDecodeError
+        (0x9d under the charmap codec) while reading the submission
+        status, and the wrapper refused to publish over the unreadable
+        submission. text=True without an encoding decodes with the
+        locale encoding, so _run_cli must pin UTF-8 and replace stray
+        bytes instead of raising.
+        """
+        script = self.dir / "fake-msstore-utf8.py"
+        script.write_text(
+            "import sys\n"
+            "sys.stdout.buffer.write("
+            "b'\\x9d\\xff Submission Status = Published \\xe2\\x80\\x9d\\n')\n",
+            encoding="utf-8",
+        )
+        output = store_publish._run_cli(
+            [sys.executable, str(script)], "status"
+        )
+        self.assertIn("Submission Status = Published", output)
+        self.assertIn("\u201d", output)
+        self.assertIn("\ufffd", output)
+
     def test_unreadable_status_after_commit_fails_closed(self):
         fake = self.fake_cli({
             "FAKE_PRE_STATUS": "Submission Status = Published",

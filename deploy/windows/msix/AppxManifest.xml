@@ -30,7 +30,7 @@
   <Identity
       Name="Ebbwater.Cockpit360"
       Publisher="CN=32700780-5AAE-4D15-A591-B49543B86C16"
-      Version="0.2.2.0"
+      Version="0.2.3.0"
       ProcessorArchitecture="x64" />
 
   <Properties>

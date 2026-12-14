@@ -45,13 +45,15 @@ The job runs only when the repository variable `STORE_PUBLISH_ENABLED` is `true`
 
 The wrapper refuses to publish over an open submission: the current submission must read `Published`. The first Cockpit 360 submission is therefore manual in Partner Center. After that first submission is published, later releases publish automatically. Rollback for a bad automated submission is to delete the pending submission in Partner Center or with `msstore submission delete 9N5QNDF4S3WJ`, then fix and re-dispatch `store-publish.yml` with the tag run id.
 
-Cockpit 360 has no publisher Entra application yet. EbbTop has a dedicated one. Cockpit 360 needs its own. Do not reuse the EbbTop application id or secret for this product. The tenant id and seller id come from the same Partner Center account. The client id and secret or certificate are the new application alone.
+Cockpit 360 has its own dedicated publisher Entra application, `Cockpit-360 Store Publisher`, created 2026-12-08 and granted the Partner Center Manager role. EbbTop has a separate dedicated one; never reuse the EbbTop application id or secret for this product. The tenant id and seller id come from the same Partner Center account. The client id and secret or certificate are the new application alone. All four environment secrets were set on 2026-12-11 (`AZURE_AD_TENANT_ID`, `SELLER_ID`, `AZURE_AD_APPLICATION_CLIENT_ID`, `AZURE_AD_APPLICATION_SECRET`).
+
+Record for `v0.2.3` (tag commit `9328c90`): `windows-build` run `48863664046` and Release run `48863664094` both succeeded; the release Ed25519 signature verified against the pinned key in `crates/cockpit-ui/src/updater.rs`; dry dispatch `48865756746` passed credential preflight and printed the planned commands with credentials redacted, making no Store call. The automatic attempt `48865300986` failed before any submission on a UTF-8 decode bug in the wrapper (locale cp1252 decoding of CLI output), fixed on main by PR #18 (`4cbcedc`); a publisher fix merged after a tag applies from the next tag. First manual submission status: pending (Partner Center, MSIX `Cockpit-360-0.2.3-x64.msix`).
 
 To enable, in this order:
 
 1. Create a dedicated Entra application named `Cockpit-360 Store Publisher`. Register it in Partner Center under Account settings, User management, Microsoft Entra applications, and give it the Manager role. The name is only a label for audit. The client id is the identifier the workflow sends.
 2. In the `store-publish` environment in this repository, set `AZURE_AD_TENANT_ID`, `SELLER_ID`, `AZURE_AD_APPLICATION_CLIENT_ID`, and either `AZURE_AD_APPLICATION_SECRET` or the pair `AZURE_AD_APPLICATION_CERT_B64` and `AZURE_AD_APPLICATION_CERT_PASSWORD`. Certificate auth wins when both are present.
-3. The repository variable `STORE_PUBLISH_ENABLED` is already `true` and the `store-publish` environment already exists. Until step 2 is done, dispatches skip at credential preflight and make no Store call.
+3. The repository variable `STORE_PUBLISH_ENABLED` is already `true`, the `store-publish` environment already exists, and its secrets are set (2026-12-11).
 4. Dispatch `store-publish.yml` with `dry_run` on against a green tag run to see the planned commands. Then cut the next real `v*` tag.
 
 ## Build Provenance & Integrity Gates
