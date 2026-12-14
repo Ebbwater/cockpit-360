@@ -1,6 +1,7 @@
 pub mod app;
 pub mod backend;
 pub mod cli;
+pub mod ebbtop_model;
 pub mod model;
 pub mod plugins;
 pub mod profiles;

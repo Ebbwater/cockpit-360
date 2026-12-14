@@ -117,13 +117,6 @@ pub async fn discover_host_plugins(
             }
         }
 
-        // Known default for btop if terminal.js couldn't be parsed
-        if pkg_id == "btop" && pty_spawn.is_none() {
-            kind = PluginKind::PtyCommand;
-            pty_spawn = Some(vec!["btop".to_owned()]);
-            pty_environ = vec!["TERM=xterm-256color".to_owned()];
-        }
-
         plugins.push(DiscoveredPlugin {
             id: pkg_id,
             label,
@@ -162,7 +155,7 @@ type MapLike = HashMap<String, Value>;
 fn is_native_enhanced_pkg(id: &str) -> bool {
     matches!(
         id,
-        "processes" | "cockpit-tailscale" | "cockpit-tailscaled" | "explorer"
+        "processes" | "cockpit-tailscale" | "cockpit-tailscaled" | "explorer" | "zfs"
     )
 }
 

@@ -29,6 +29,7 @@ clap.workspace = true
 cockpit-proto = { path = "../cockpit-proto" }
 cockpit-transport = { path = "../cockpit-transport" }
 dirs.workspace = true
+ebbtop-core.workspace = true
 ed25519-dalek = { version = "3", default-features = false }
 eframe.workspace = true
 egui.workspace = true

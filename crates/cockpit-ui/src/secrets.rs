@@ -29,6 +29,12 @@ pub fn delete_password(profile_id: &str) {
     let _ = delete_password_inner(profile_id);
 }
 
+/// Returns the credential-store account holding a profile's EbbTop token, so
+/// it is stored separately from the profile's Cockpit password.
+pub fn ebbtop_account(profile_id: &str) -> String {
+    format!("{profile_id}:ebbtop")
+}
+
 fn keychain_disabled() -> bool {
     std::env::var_os("COCKPIT360_DISABLE_KEYCHAIN").is_some()
 }
@@ -462,5 +468,14 @@ mod tests {
             "Remember password (local file, see privacy policy)"
         );
         assert!(!fallback.contains("keychain"));
+    }
+
+    #[test]
+    fn ebbtop_account_suffixes_profile_id() {
+        assert_eq!(ebbtop_account("ssh:alice@box"), "ssh:alice@box:ebbtop");
+        assert_eq!(
+            ebbtop_account("local:cockpit-bridge"),
+            "local:cockpit-bridge:ebbtop"
+        );
     }
 }
